@@ -49,6 +49,8 @@ def run_menu_commands(client):
             incident_id = input("Incident ID: ")
             status = input("Status (SAFE/NEED_HELP/LEFT_AREA) ")
             client.status_report(incident_id, status)
+        elif choice == "10":
+            client.get_active_alerts()
         elif choice == "q":
             break
         else:
