@@ -11,6 +11,8 @@ from shared.tcp import TCPConnection, ConnectionClosedError
 from server.server_state import ServerState
 from server import subscriptions, registration, publish, alerts, acks, close_alert, status_reports
 from server.retransmission import RetransmissionManager
+from server import attachments
+
 
 # the denial each request gets if its handler crashes
 DENIAL_TYPES = {
@@ -22,6 +24,7 @@ DENIAL_TYPES = {
     "UPDATE_ALERT": "ALERT_DENIED",
     "CLOSE_ALERT": "ALERT_DENIED",
     "STATUS_REPORT": "STATUS_REJECTED",
+    "ATTACH_REQ": "ATTACH_DENIED",
 }
 
 class EmergencyServer:
@@ -149,6 +152,14 @@ class EmergencyServer:
                 addr,
                 self.send_response,
                 persist=self.state.save_to_file
+            )       
+
+        elif msg_type == "ATTACH_REQ":
+            attachments.handle_attach_req(
+                self.state,
+                msg,
+                addr,
+                self.send_response,
             )
 
         else:
