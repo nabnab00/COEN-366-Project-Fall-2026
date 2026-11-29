@@ -7,6 +7,7 @@ from shared.protocol import MalformedMessageError, ProtocolMessage
 from shared.constants import RQGenerator, Role
 from shared.logger import get_logger, log_recv, log_send
 from client.commands import run_menu_commands
+from client.peer_file_server import PeerFileServer
 
 PROFILE_DIR = "profiles/" # where each client saves its profile, and loads it on restart
 
@@ -16,6 +17,7 @@ class CENRSClient:
         self.server_addr = (server_host, server_port)
         self.profile_path = PROFILE_DIR + profile_path
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.peer_file_server = None
 
         try:
             self.sock.bind(('', local_port))
@@ -175,6 +177,10 @@ class CENRSClient:
         elif msg_type == "ALERT_CLOSED":
             print("Alert closed successfully.")
             print("Incident ID:", data["Incident_ID"])
+            if self.peer_file_server:
+                self.peer_file_server.revoke_attachment(
+                data["Incident_ID"]
+        )
 
         elif msg_type == "STATUS_RECORDED":
             print("Status report recorded successfully.")
@@ -213,6 +219,10 @@ class CENRSClient:
             if msg_type == "REGISTERED":
                 self.name = payload["Name"]
                 self.role = payload["Role"]
+                if self.role in ("PUBLISHER", "BOTH"):
+                    tcp_port = payload["TCP_Port"]
+                    self.peer_file_server = PeerFileServer(tcp_port)
+                    self.peer_file_server.start()
                 self.subscriptions.clear()
                 self.save_profile()
                 print(f"Registered successfully as {self.name} ({self.role})")
@@ -229,6 +239,10 @@ class CENRSClient:
                 self.role = None
                 self.subscriptions.clear()
                 self.seen_alerts.clear()
+
+                if self.peer_file_server:
+                    self.peer_file_server.stop()
+                    self.peer_file_server = None
 
                 self.pending = {
                     rq: request
