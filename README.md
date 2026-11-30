@@ -201,7 +201,7 @@ python3 -m client.gui 6101 --server-port 5099 --server-tcp-port 5099
 | Active incidents | every active incident matching your subscriptions, with details and status buttons | `GET_ACTIVE_ALERTS` (TCP) |
 | Subscriptions | add and remove location/category pairs, including `ALL` | `SUBSCRIBE`, `UNSUBSCRIBE` |
 | Publish (PUBLISHER and BOTH only) | publish with an optional attachment (copied into `shared_files/` for the file server), then update or close your incidents | `PUBLISH_ALERT`, `UPDATE_ALERT`, `CLOSE_ALERT` |
-| Activity | the client's log, live: every message sent and received, TCP lines marked | — |
+| Activity (PUBLISHER and BOTH only) | the client's log, live: every message sent and received, TCP lines marked | — |
 | Deregister (top right) | removes the registration and the saved profile | `DE-REGISTER` |
 
 - **No reply:** if the server doesn't answer a request within 4 seconds, the app says so in the bar at the bottom.

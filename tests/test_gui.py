@@ -83,6 +83,18 @@ class TestGUI(ClientTestCase):
     def cards(self):
         return [c for c in self.app.feed.inner.pack_slaves() if c is not self.app.feed_empty]
 
+    def visible_pages(self):
+        return [key for key, (item, *_) in self.app.nav_items.items() if item.winfo_manager()]
+
+    def test_pages_by_role(self):
+        self.assertEqual(self.visible_pages(), ["feed", "active", "subs", "publish", "activity"])  # BOTH
+        self.client.role = "SUBSCRIBER"
+        self.app.show_dashboard()
+        self.assertEqual(self.visible_pages(), ["feed", "active", "subs"])
+        self.client.role = "PUBLISHER"
+        self.app.show_dashboard()
+        self.assertEqual(self.visible_pages(), ["feed", "active", "subs", "publish", "activity"])
+
     def test_restored_client_opens_dashboard(self):
         self.assertTrue(self.app.dashboard.winfo_manager())
         self.assertFalse(self.app.register_screen.winfo_manager())

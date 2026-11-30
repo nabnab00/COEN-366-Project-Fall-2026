@@ -461,12 +461,13 @@ class CENRSApp:
         self.dashboard.pack(fill="both", expand=True)
         self.user_label.configure(text=self.client.name)
         self.role_badge.configure(text=self.client.role)
-        publisher = self.client.role in PUBLISHER_ROLES
-        item = self.nav_items["publish"][0]
-        if publisher:
-            item.pack(fill="x", before=self.nav_items["activity"][0])
-        else:
-            item.pack_forget()
+        # Publish and Activity are for PUBLISHER and BOTH users; subscribers only see their alerts
+        staff_pages = ("publish", "activity")
+        for key in staff_pages:
+            self.nav_items[key][0].pack_forget()
+        if self.client.role in PUBLISHER_ROLES:
+            for key in staff_pages:
+                self.nav_items[key][0].pack(fill="x")
         self._update_conn_label()
         self.refresh_subs()
         self.refresh_my_incidents()
@@ -641,7 +642,7 @@ class CENRSApp:
 
     def on_active(self, records):
         if records is None:
-            self.active_info.configure(text="Could not reach the server's TCP port. See the Activity page.")
+            self.active_info.configure(text="Could not reach the server. Try Refresh in a moment.")
             return
         self.active_records = records
         selected = self.active_table.selection()
@@ -1039,7 +1040,7 @@ class CENRSApp:
 
     def on_download(self, attachment, result, error):
         if error is not None or result is False or result is None:
-            self.toast(f"Download of {attachment} failed{': ' + str(error) if error else ''}. See the Activity page.", error=True)
+            self.toast(f"Download of {attachment} failed{': ' + str(error) if error else ''}.", error=True)
         else:
             self.toast(f"Downloaded {attachment}" + (f" to {result}" if isinstance(result, (str, Path)) else "") + ".")
 
