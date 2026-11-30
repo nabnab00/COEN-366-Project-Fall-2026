@@ -197,12 +197,14 @@ python3 -m client.gui 6101 --server-port 5099 --server-tcp-port 5099
 | Page | What it does | Messages |
 |------|--------------|----------|
 | Register | name, role and (for publishers) a TCP port | `REGISTER` |
-| Live alerts | alerts as they arrive, newest first, coloured by severity; a banner for CRITICAL alerts; buttons to report SAFE / NEED HELP / LEFT AREA | `ALERT`, `ALERT_UPDATE`, `ALL_CLEAR`, `ALERT_ACK` (automatic), `STATUS_REPORT` |
-| Active incidents | every active incident matching your subscriptions, with details and status buttons | `GET_ACTIVE_ALERTS` (TCP) |
-| Subscriptions | add and remove location/category pairs, including `ALL` | `SUBSCRIBE`, `UNSUBSCRIBE` |
+| Live alerts (SUBSCRIBER and BOTH only) | alerts as they arrive, newest first, coloured by severity; a banner for CRITICAL alerts; buttons to report SAFE / NEED HELP / LEFT AREA | `ALERT`, `ALERT_UPDATE`, `ALL_CLEAR`, `ALERT_ACK` (automatic), `STATUS_REPORT` |
+| Active incidents (SUBSCRIBER and BOTH only) | every active incident matching your subscriptions, with details and status buttons | `GET_ACTIVE_ALERTS` (TCP) |
+| Subscriptions (SUBSCRIBER and BOTH only) | add and remove location/category pairs, including `ALL` | `SUBSCRIBE`, `UNSUBSCRIBE` |
 | Publish (PUBLISHER and BOTH only) | publish with an optional attachment (copied into `shared_files/` for the file server), then update or close your incidents | `PUBLISH_ALERT`, `UPDATE_ALERT`, `CLOSE_ALERT` |
 | Activity (PUBLISHER and BOTH only) | the client's log, live: every message sent and received, TCP lines marked | — |
 | Deregister (top right) | removes the registration and the saved profile | `DE-REGISTER` |
+
+A PUBLISHER account only sends alerts: the server refuses its subscriptions and sends it no alerts, so the app opens it on Publish. Register as BOTH to publish and receive alerts.
 
 - **No reply:** if the server doesn't answer a request within 4 seconds, the app says so in the bar at the bottom.
 - **Your incidents** are remembered in `profiles/incidents_<udp_port>.json`, so they are still listed after a restart.

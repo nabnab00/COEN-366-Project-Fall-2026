@@ -91,9 +91,15 @@ class TestGUI(ClientTestCase):
         self.client.role = "SUBSCRIBER"
         self.app.show_dashboard()
         self.assertEqual(self.visible_pages(), ["feed", "active", "subs"])
-        self.client.role = "PUBLISHER"
+        self.client.role = "PUBLISHER"  # cannot subscribe or receive alerts
+        self.app.show_dashboard()
+        self.assertEqual(self.visible_pages(), ["publish", "activity"])
+        self.assertEqual(self.app.page, "publish")
+        self.assertTrue(self.app.pub_role_note.winfo_manager())
+        self.client.role = "BOTH"
         self.app.show_dashboard()
         self.assertEqual(self.visible_pages(), ["feed", "active", "subs", "publish", "activity"])
+        self.assertFalse(self.app.pub_role_note.winfo_manager())
 
     def test_restored_client_opens_dashboard(self):
         self.assertTrue(self.app.dashboard.winfo_manager())

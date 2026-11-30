@@ -449,7 +449,8 @@ class CENRSApp:
 
     ROLE_HINTS = {
         "SUBSCRIBER": "Receive alerts for the places and topics you follow, and tell the team you're safe.",
-        "PUBLISHER": "Campus staff: publish, update and close incidents, and share files with them.",
+        "PUBLISHER": "Campus staff: publish, update and close incidents, and share files with them. "
+                     "Publishers don't receive alerts; choose BOTH for that.",
         "BOTH": "Do both: publish incidents and receive alerts yourself.",
     }
 
@@ -548,18 +549,26 @@ class CENRSApp:
         self.dashboard.pack(fill="both", expand=True)
         self.user_label.configure(text=self.client.name)
         self.role_badge.configure(text=self.client.role)
-        # Publish and Activity are for PUBLISHER and BOTH users; subscribers only see their alerts
-        staff_pages = ("publish", "activity")
-        for key in staff_pages:
-            self.nav_items[key][0].pack_forget()
-        if self.client.role in PUBLISHER_ROLES:
-            for key in staff_pages:
-                self.nav_items[key][0].pack(fill="x")
+        # Live alerts, Active incidents and Subscriptions are for SUBSCRIBER and BOTH: the server refuses a
+        # PUBLISHER's subscriptions, never sends it alerts, and lists active incidents by subscription.
+        # Publish and Activity are for PUBLISHER and BOTH.
+        role = self.client.role
+        pages = [key for key, *_ in self.PAGES
+                 if (key not in ("feed", "active", "subs") or role in SUBSCRIBER_ROLES)
+                 and (key not in ("publish", "activity") or role in PUBLISHER_ROLES)]
+        for key, (item, *_) in self.nav_items.items():
+            item.pack_forget()
+        for key in pages:
+            self.nav_items[key][0].pack(fill="x")
+        if role in SUBSCRIBER_ROLES:
+            self.pub_role_note.pack_forget()
+        else:
+            self.pub_role_note.pack(fill="x", padx=(0, 12), pady=(0, 12), before=self.pub_form_card)
         self._update_conn_label()
         self.refresh_subs()
         self.refresh_my_incidents()
         self.refresh_feed_placeholder()
-        self.show_page("feed")
+        self.show_page("feed" if "feed" in pages else "publish")
 
     def show_page(self, key):
         if self.page:
@@ -889,6 +898,13 @@ class CENRSApp:
         column.pack(side="left", fill="y", padx=(0, 24))
         form_card = tk.Frame(column.inner, bg=CARD, highlightthickness=1, highlightbackground=LINE, highlightcolor=LINE)
         form_card.pack(fill="x", anchor="n", padx=(0, 12))
+        self.pub_form_card = form_card
+        # shown only to PUBLISHER accounts, which cannot receive alerts
+        self.pub_role_note = tk.Frame(column.inner, bg=GOLD_SOFT)
+        tk.Frame(self.pub_role_note, bg=GOLD, width=4).pack(side="left", fill="y")
+        self.label(self.pub_role_note, "Want to receive alerts too? Publisher accounts only send them. "
+                   "Register as BOTH to also subscribe and get alerts.", "small", INK,
+                   wraplength=400).pack(side="left", padx=12, pady=10)
         form = tk.Frame(form_card, bg=CARD)
         form.pack(padx=24, pady=20)
         self.label(form, "New alert", "h2", INK).pack(anchor="w", pady=(0, 14))
