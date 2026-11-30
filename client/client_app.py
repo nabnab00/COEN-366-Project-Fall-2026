@@ -6,16 +6,21 @@ import argparse
 from shared.protocol import MalformedMessageError, ProtocolMessage
 from shared.constants import RQGenerator, Role
 from shared.logger import get_logger, log_recv, log_send
+from shared.tcp import TCPConnection, ConnectionClosedError
 from client.commands import run_menu_commands
+from client.peer_file_server import PeerFileServer
 
 PROFILE_DIR = "profiles/" # where each client saves its profile, and loads it on restart
 
 class CENRSClient:
 
-    def __init__(self, server_host='127.0.0.1', server_port=5000, local_port=0, profile_path="client_profile.json"):
+    def __init__(self, server_host='127.0.0.1', server_port=5000, local_port=0, profile_path="client_profile.json", server_tcp_port=None):
         self.server_addr = (server_host, server_port)
+        self.server_tcp_addr = (server_host, server_port if server_tcp_port is None else server_tcp_port)
         self.profile_path = PROFILE_DIR + profile_path
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.peer_file_server = None
+        self.tcp_port = 0
 
         try:
             self.sock.bind(('', local_port))
@@ -163,9 +168,14 @@ class CENRSClient:
                 print("No matching pending request.")
                 return
 
+        _, payload = pending_request
+
         if msg_type == "ALERT_ACCEPTED":
             print("Alert published successfully.")
             print("Incident ID:", data["Incident_ID"])
+            attachment = payload.get("Attachment", "NONE")
+            if self.peer_file_server and attachment and attachment != "NONE":
+                self.peer_file_server.authorize_attachment(data["Incident_ID"], attachment)
 
         elif msg_type == "ALERT_UPDATED":
             print("Alert updated successfully.")
@@ -175,13 +185,15 @@ class CENRSClient:
         elif msg_type == "ALERT_CLOSED":
             print("Alert closed successfully.")
             print("Incident ID:", data["Incident_ID"])
+            if self.peer_file_server:
+                self.peer_file_server.revoke_attachment(data["Incident_ID"])
 
         elif msg_type == "STATUS_RECORDED":
             print("Status report recorded successfully.")
 
         else:
             print("Request denied:", data.get("Reason"))
-        
+
 
     def handle_registration_reply(self, msg: dict):
         """Handles registration-related replies from the server."""
@@ -213,6 +225,8 @@ class CENRSClient:
             if msg_type == "REGISTERED":
                 self.name = payload["Name"]
                 self.role = payload["Role"]
+                self.tcp_port = payload.get("TCP_Port", 0) or 0
+                self._start_peer_file_server()
                 self.subscriptions.clear()
                 self.save_profile()
                 print(f"Registered successfully as {self.name} ({self.role})")
@@ -227,8 +241,13 @@ class CENRSClient:
                 self.delete_profile()
                 self.name = None
                 self.role = None
+                self.tcp_port = 0
                 self.subscriptions.clear()
                 self.seen_alerts.clear()
+
+                if self.peer_file_server:
+                    self.peer_file_server.stop()
+                    self.peer_file_server = None
 
                 self.pending = {
                     rq: request
@@ -400,7 +419,7 @@ class CENRSClient:
         if self.name is None:
             print('You must register first')
             return
-
+        
         if self.role not in ("SUBSCRIBER", "BOTH"):
             print("You must be a subscriber to send status reports.")
             return
@@ -410,6 +429,74 @@ class CENRSClient:
             "Name": self.name.strip(),
             "Status": status.strip().upper()
         })
+
+        
+    def _start_peer_file_server(self):
+        """Start the publisher TCP file server when this client has a TCP port."""
+        if self.role not in ("PUBLISHER", "BOTH") or not self.tcp_port:
+            return
+        if self.peer_file_server:
+            self.peer_file_server.stop()
+            self.peer_file_server = None
+        self.peer_file_server = PeerFileServer(self.tcp_port)
+        self.peer_file_server.start()
+      
+      
+    def get_active_alerts(self):
+        if self.name is None:
+            print("You must register first.")
+            return None
+
+        rq_num = self.rq_gen.get_next()
+        payload = {"Name": self.name}
+        records = []
+        try:
+            with TCPConnection.connect(*self.server_tcp_addr) as tcp:
+                tcp.send_message("GET_ACTIVE_ALERTS", rq_num, payload)
+                log_send(self.log, self.server_tcp_addr, "GET_ACTIVE_ALERTS", rq_num, payload, tcp=True)
+
+                reply = tcp.recv_message()
+                log_recv(self.log, self.server_tcp_addr, reply["type"], reply["rq"], reply["data"], tcp=True)
+                if reply["rq"] != rq_num:
+                    raise MalformedMessageError(f"Unexpected rq {reply['rq']!r}, expected {rq_num}")
+                if reply["type"] != "ACTIVE_ALERTS":
+                    print(f"Request denied: {reply['data'].get('Reason', 'unknown reason')}")
+                    return None
+
+                count = reply["data"].get("Number_Alerts")
+                if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+                    raise MalformedMessageError(f"Invalid Number_Alerts: {count!r}")
+
+                # the header says how many incident records follow
+                for _ in range(count):
+                    record = tcp.recv_message()
+                    log_recv(self.log, self.server_tcp_addr, record["type"], record["rq"], record["data"], tcp=True)
+                    if record["type"] != "ACTIVE_ALERT" or record["rq"] != rq_num:
+                        raise MalformedMessageError(f"Expected ACTIVE_ALERT rq={rq_num}, got {record['type']} rq={record['rq']}")
+                    records.append(record["data"])
+        except (OSError, ConnectionClosedError, MalformedMessageError) as e:
+            self.log.error(f"GET_ACTIVE_ALERTS rq={rq_num} failed: {e}")
+            print(f"Could not get active alerts: {e}")
+            return None
+
+        # remember these versions so the same alert arriving later over UDP is not shown twice
+        with self.lock:
+            self.seen_alerts.update((r.get("Incident_ID"), r.get("Version")) for r in records)
+
+        if not records:
+            print("\nNo active alerts match your subscriptions.")
+        for r in records:
+            print(f"\nACTIVE ALERT")
+            print("Incident ID:", r.get("Incident_ID"))
+            print("Version:", r.get("Version"))
+            print("Status:", r.get("Status"))
+            print("Category:", r.get("Category"))
+            print("Location:", r.get("Location"))
+            print("Severity:", r.get("Severity"))
+            print("Title:", r.get("Title"))
+            print("Description:", r.get("Description"))
+            print("Attachment:", r.get("Attachment"))
+        return records
 
     # Helper functions to save client profile locally
     def save_profile(self):
@@ -421,6 +508,7 @@ class CENRSClient:
                 "name": self.name,
                 "role": self.role,
                 "udp_port": self.local_udp_port,
+                "tcp_port": self.tcp_port,
                 "subscriptions": list(self.subscriptions),
             }, f)
 
@@ -445,6 +533,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="CENRS Client")
     parser.add_argument("local_port", nargs="?", type=int, default=None, help="this client's UDP port (1024-65535, not 5000)")
     parser.add_argument("--server-port", type=int, default=5000, help="Emergency server UDP port (default: 5000)")
+    parser.add_argument("--server-tcp-port", type=int, default=None, help="Emergency server TCP port (default: same as --server-port)")
     args = parser.parse_args()
 
     if args.local_port is None:
@@ -458,15 +547,17 @@ if __name__ == "__main__":
         profile_path = f"{local_port}.json"
         profile = load_profile(PROFILE_DIR + profile_path)
 
-    client = CENRSClient(server_port=args.server_port, local_port=local_port, profile_path=profile_path)
+    client = CENRSClient(server_port=args.server_port, local_port=local_port, profile_path=profile_path, server_tcp_port=args.server_tcp_port)
     if profile is not None:
         client.name = profile["name"]
         client.role = profile["role"]
+        client.tcp_port = profile.get("tcp_port", 0) or 0
         client.subscriptions = {
             tuple(pair) for pair in profile.get("subscriptions", [])
         }
+        client._start_peer_file_server()
         print(f"Restored {client.name} on UDP port {client.local_udp_port}")
-        
+
     client.start()
     
     time.sleep(0.5)

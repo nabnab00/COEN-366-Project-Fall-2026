@@ -9,7 +9,7 @@ from shared.constants import RQGenerator, DeliveryStatus
 from shared.logger import get_logger, log_recv, log_send
 from shared.tcp import TCPConnection, ConnectionClosedError
 from server.server_state import ServerState
-from server import subscriptions, registration, publish, alerts, acks, close_alert, status_reports
+from server import subscriptions, registration, publish, alerts, acks, close_alert, status_reports, active_alerts
 from server.retransmission import RetransmissionManager
 from server import attachments
 
@@ -229,7 +229,14 @@ class EmergencyServer:
         """Routes a TCP request to its handler."""
         msg_type = msg["type"]
 
-        # TODO P3-02
+        if msg_type == "GET_ACTIVE_ALERTS":
+            active_alerts.handle_get_active_alerts(
+                self.state,
+                msg,
+                addr,
+                lambda reply_type, rq_num, payload: self.send_tcp(tcp, addr, reply_type, rq_num, payload)
+            )
+            return
 
         self.log.warning(f"Unknown TCP message type from {addr}: {msg_type} (rq={msg['rq']})")
 
