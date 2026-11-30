@@ -96,8 +96,72 @@ class Fonts:
         self.mono = (mono, 9)
 
 
+def tint(color, amount=0.88, base=CARD):
+    """Mixes a colour with the card colour: a light version for hover backgrounds."""
+    c = [int(color[i:i + 2], 16) for i in (1, 3, 5)]
+    b = [int(base[i:i + 2], 16) for i in (1, 3, 5)]
+    return "#" + "".join(f"{round(x * (1 - amount) + y * amount):02X}" for x, y in zip(c, b))
+
+
+class Chip(tk.Frame):
+    """A button with a visible 1-pixel border. The border is a frame around the button, because
+    Windows ignores Tk's highlight ring on buttons. Can be shown as selected (filled) or disabled."""
+
+    def __init__(self, parent, text, command, fonts, color=CRIMSON, text_on=CREAM, idle_border=None,
+                 idle_fg=None, bg=None, font=None, padx=12, pady=4):
+        self.color, self.text_on = color, text_on
+        self.idle_border, self.idle_fg = idle_border or color, idle_fg or color
+        self.base_bg = bg or parent["bg"]
+        self.selected, self.enabled, self.hover = False, True, False
+        self.command = command
+        super().__init__(parent, bg=self.idle_border)
+        self.button = tk.Button(self, text=text, command=self._click, relief="flat", bd=0, highlightthickness=0,
+                                cursor="hand2", font=font or fonts.small_bold, padx=padx, pady=pady,
+                                disabledforeground="#BFB5B1")
+        self.button.pack(padx=1, pady=1)
+        self.button.bind("<Enter>", lambda e: self._set_hover(True))
+        self.button.bind("<Leave>", lambda e: self._set_hover(False))
+        self._paint()
+
+    def _click(self):
+        if self.enabled and self.command:
+            self.command()
+
+    def _set_hover(self, on):
+        self.hover = on
+        self._paint()
+
+    def _paint(self):
+        if not self.enabled:
+            border, bg, fg = LINE, self.base_bg, "#BFB5B1"
+        elif self.selected:
+            border, bg, fg = self.color, self.color, self.text_on
+        elif self.hover:
+            border, bg, fg = self.color, tint(self.color), self.color
+        else:
+            border, bg, fg = self.idle_border, self.base_bg, self.idle_fg
+        self.configure(bg=border)
+        self.button.configure(bg=bg, fg=fg, activebackground=self.color, activeforeground=self.text_on,
+                              cursor="hand2" if self.enabled else "arrow")
+
+    def set_selected(self, on):
+        self.selected = on
+        self._paint()
+
+    def set_enabled(self, on):
+        self.enabled = on
+        self.button.configure(state="normal" if on else "disabled")
+        self._paint()
+
+    def set_text(self, text):
+        self.button.configure(text=text)
+
+
 def button(parent, text, command, kind="primary", fonts=None, **kw):
-    """Flat button. kind: primary (crimson), secondary (outlined), quiet (text only), on_dark (on crimson)."""
+    """Flat button. kind: primary (crimson), secondary (outlined Chip), quiet (text only), on_dark (on crimson)."""
+    if kind == "secondary":
+        return Chip(parent, text, command, fonts, bg=kw.get("bg"), font=fonts.body_bold,
+                    padx=kw.get("padx", 14), pady=kw.get("pady", 6))
     colors = {
         "primary": (CRIMSON, CREAM, CRIMSON_DARK, CREAM),
         "secondary": (CARD, CRIMSON, CRIMSON_SOFT, CRIMSON_DARK),
@@ -110,7 +174,12 @@ def button(parent, text, command, kind="primary", fonts=None, **kw):
                    highlightthickness=1 if kind == "secondary" else 0, highlightbackground=CRIMSON,
                    font=fonts.body_bold if fonts else None)
     options.update(kw)
-    return tk.Button(parent, text=text, command=command, **options)
+    b = tk.Button(parent, text=text, command=command, **options)
+    rest_bg, rest_fg = options["bg"], options["fg"]
+    hover_bg = {"primary": CRIMSON_DARK, "quiet": tint(CRIMSON, 0.9, rest_bg), "on_dark": CRIMSON_DARK}[kind]
+    b.bind("<Enter>", lambda e: b.configure(bg=hover_bg) if str(b["state"]) != "disabled" else None)
+    b.bind("<Leave>", lambda e: b.configure(bg=rest_bg, fg=rest_fg))
+    return b
 
 
 def badge(parent, text, bg, fg, fonts):
@@ -154,10 +223,10 @@ class Segmented(tk.Frame):
         self.command = command
         self.buttons = {}
         for v in values:
-            b = tk.Button(self, text=(labels or {}).get(v, v), relief="flat", bd=0, cursor="hand2",
-                          font=fonts.small_bold, padx=12, pady=6, highlightthickness=1,
-                          highlightbackground=LINE, command=lambda v=v: self.set(v))
-            b.pack(side="left", padx=(0, 4))
+            color, text_on = self.colors.get(v, (INK, CREAM))
+            b = Chip(self, (labels or {}).get(v, v), lambda v=v: self.set(v), fonts, color=color, text_on=text_on,
+                     idle_border=LINE, idle_fg=INK, padx=12, pady=6)
+            b.pack(side="left", padx=(0, 6))
             self.buttons[v] = b
         self._paint()
 
@@ -172,11 +241,7 @@ class Segmented(tk.Frame):
 
     def _paint(self):
         for v, b in self.buttons.items():
-            if v == self.var.get():
-                bg, fg = self.colors.get(v, (INK, CREAM))
-                b.configure(bg=bg, fg=fg, activebackground=bg, activeforeground=fg, highlightbackground=bg)
-            else:
-                b.configure(bg=CARD, fg=INK, activebackground=CRIMSON_SOFT, activeforeground=INK, highlightbackground=LINE)
+            b.set_selected(v == self.var.get())
 
 
 class LogHandler(logging.Handler):
@@ -220,6 +285,10 @@ class CENRSApp:
         self.alert_actions = {}              # Incident_ID -> action rows on feed cards (hidden on ALL_CLEAR)
         self.active_records = []
         self.my_incidents = {}               # Incident_ID -> details of incidents published by this client
+        self.my_statuses = {}                # Incident_ID -> the status this user last reported (SAFE, ...)
+        self.status_chips = {}               # Incident_ID -> list of {status: Chip} rows showing that status
+        self.feed_cards = []                 # (card frame, kind), newest first; kind is CRITICAL ... or ALL_CLEAR
+        self.feed_filter = "ALL"
         self.unread = 0
         self.page = None
         self.toast_job = None
@@ -243,6 +312,7 @@ class CENRSApp:
             self.show_register()
         else:
             self._load_my_incidents()
+            self._load_my_statuses()
             self.show_dashboard()
             self.toast(f"Restored {client.name} ({client.role}) from the saved profile.")
         root.after(100, self.poll)
@@ -359,7 +429,9 @@ class CENRSApp:
         self.reg_role = Segmented(inner, ["SUBSCRIBER", "PUBLISHER", "BOTH"], self.fonts,
                                   colors={r: (CRIMSON, CREAM) for r in ("SUBSCRIBER", "PUBLISHER", "BOTH")},
                                   command=lambda v: self._toggle_tcp_field())
-        self.reg_role.pack(anchor="w", pady=(4, 14))
+        self.reg_role.pack(anchor="w", pady=(4, 6))
+        self.reg_role_hint = self.label(inner, "", "small", MUTED, wraplength=330)
+        self.reg_role_hint.pack(anchor="w", pady=(0, 14))
 
         self.reg_tcp_label = self.field_label(inner, "File-sharing port")
         self.reg_tcp_label.pack(anchor="w")
@@ -375,7 +447,14 @@ class CENRSApp:
         self.reg_name.bind("<Return>", lambda e: self.do_register())
         self._toggle_tcp_field()
 
+    ROLE_HINTS = {
+        "SUBSCRIBER": "Receive alerts for the places and topics you follow, and tell the team you're safe.",
+        "PUBLISHER": "Campus staff: publish, update and close incidents, and share files with them.",
+        "BOTH": "Do both: publish incidents and receive alerts yourself.",
+    }
+
     def _toggle_tcp_field(self):
+        self.reg_role_hint.configure(text=self.ROLE_HINTS.get(self.reg_role.get(), ""))
         needs_tcp = self.reg_role.get() in PUBLISHER_ROLES
         self.reg_tcp.configure(state="normal" if needs_tcp else "disabled",
                                disabledbackground=CREAM)
@@ -444,6 +523,8 @@ class CENRSApp:
             count.pack(side="right", padx=16)
             for w in (item, lbl, count):
                 w.bind("<Button-1>", lambda e, k=key: self.show_page(k))
+            item.bind("<Enter>", lambda e, k=key: self._hover_nav(k, True))
+            item.bind("<Leave>", lambda e, k=key: self._hover_nav(k, False))
             self.nav_items[key] = (item, bar, lbl, count)
 
         self.content = tk.Frame(main, bg=CREAM)
@@ -497,17 +578,36 @@ class CENRSApp:
         if key == "active":
             self.refresh_active()
 
+    def _hover_nav(self, key, on):
+        if key == self.page:
+            return
+        item, bar, lbl, count = self.nav_items[key]
+        bg = tint(CRIMSON, 0.94, CREAM) if on else CREAM
+        for w in (item, lbl):
+            w.configure(bg=bg)
+        if not (key == "feed" and self.unread):
+            count.configure(bg=bg)
+        bar.configure(bg=LINE if on else CREAM)
+
     def _paint_unread(self):
-        count = self.nav_items["feed"][3]
-        count.configure(text=f" {self.unread} " if self.unread else "", bg=GOLD if self.unread else count["bg"])
+        item, bar, lbl, count = self.nav_items["feed"]
+        count.configure(text=f" {self.unread} " if self.unread else "", bg=GOLD if self.unread else lbl["bg"])
+        title = "CENRS · Campus Emergency Notification"
+        self.root.title(f"({self.unread}) {title}" if self.unread else title)
 
     # ----- live alert feed -----
     def _build_feed(self, body):
         top = tk.Frame(body, bg=CREAM)
         top.pack(fill="x", pady=(0, 10))
-        self.feed_count = self.label(top, "", "small", MUTED)
-        self.feed_count.pack(side="left")
+        self.feed_filter_bar = Segmented(top, ["ALL", "CRITICAL", "WARNING", "INFO", "ALL_CLEAR"], self.fonts,
+                                         value="ALL", colors={"ALL": (INK, CREAM), **SEVERITY_COLORS, "ALL_CLEAR": (GREEN, CREAM)},
+                                         labels={"ALL": "All", "CRITICAL": "Critical", "WARNING": "Warning",
+                                                 "INFO": "Info", "ALL_CLEAR": "All clear"},
+                                         command=self.set_feed_filter)
+        self.feed_filter_bar.pack(side="left")
         button(top, "Clear feed", self.clear_feed, "quiet", self.fonts, padx=8, pady=2).pack(side="right")
+        self.feed_count = self.label(top, "", "small", MUTED)
+        self.feed_count.pack(side="right", padx=12)
         self.feed = ScrollFrame(body)
         self.feed.pack(fill="both", expand=True)
         self.feed_empty = tk.Frame(self.feed.inner, bg=CREAM)
@@ -515,19 +615,42 @@ class CENRSApp:
         self.label(self.feed_empty, "Alerts for your subscriptions will appear here as soon as they are published. "
                    "Check Subscriptions if you haven't chosen any.", "body", MUTED, wraplength=560).pack(anchor="w", pady=(4, 0))
 
+    def set_feed_filter(self, kind):
+        self.feed_filter = kind
+        self.refresh_feed_placeholder()
+        self.feed.canvas.yview_moveto(0)
+
     def refresh_feed_placeholder(self):
-        cards = [c for c in self.feed.inner.winfo_children() if c is not self.feed_empty]
-        if cards:
-            self.feed_empty.pack_forget()
-        else:
+        """Shows the cards that match the filter (newest first), or a message when there are none."""
+        for card, _ in self.feed_cards:
+            card.pack_forget()
+        shown = [card for card, kind in self.feed_cards if self.feed_filter in ("ALL", kind)]
+        for card in shown:
+            card.pack(fill="x", pady=(0, 12))
+        self.feed_empty.pack_forget()
+        if not shown:
+            heading, text = self.feed_empty.winfo_children()
+            if self.feed_cards:
+                name = self.feed_filter_bar.buttons[self.feed_filter].button["text"].lower()
+                heading.configure(text=f"No {name} alerts.")
+                text.configure(text="Choose All to see every alert from this session.")
+            else:
+                heading.configure(text="No alerts yet.")
+                text.configure(text="Alerts for your subscriptions will appear here as soon as they are published. "
+                                    "Check Subscriptions if you haven't chosen any.")
             self.feed_empty.pack(anchor="w", pady=20)
-        self.feed_count.configure(text=f"{len(cards)} alert{'s' if len(cards) != 1 else ''} this session" if cards else "")
+        total = len(self.feed_cards)
+        text = f"{total} alert{'s' if total != 1 else ''} this session" if total else ""
+        if total and len(shown) != total:
+            text = f"Showing {len(shown)} of {total} alerts"
+        self.feed_count.configure(text=text)
 
     def clear_feed(self):
-        for child in self.feed.inner.winfo_children():
-            if child is not self.feed_empty:
-                child.destroy()
+        for card, _ in self.feed_cards:
+            card.destroy()
+        self.feed_cards.clear()
         self.alert_actions.clear()
+        self.status_chips.clear()
         self.refresh_feed_placeholder()
 
     def add_alert_card(self, msg_type, data):
@@ -537,8 +660,7 @@ class CENRSApp:
         stripe, badge_bg, badge_fg = SEVERITY_STYLE.get(kind, SEVERITY_STYLE["INFO"])
 
         card = tk.Frame(self.feed.inner, bg=CARD, highlightthickness=1, highlightbackground=LINE, highlightcolor=LINE)
-        packed = [c for c in self.feed.inner.pack_slaves() if c is not card and c is not self.feed_empty]
-        card.pack(fill="x", pady=(0, 12), before=packed[0] if packed else None)
+        self.feed_cards.insert(0, (card, kind))
         tk.Frame(card, bg=stripe, width=6).pack(side="left", fill="y")
         inner = tk.Frame(card, bg=CARD)
         inner.pack(side="left", fill="both", expand=True, padx=18, pady=14)
@@ -584,6 +706,9 @@ class CENRSApp:
             for row in self.alert_actions.pop(incident_id, []):
                 if row.winfo_exists():
                     row.destroy()
+            self.status_chips.pop(incident_id, None)
+            self.my_statuses.pop(incident_id, None)
+            self._save_my_statuses()
         self.refresh_feed_placeholder()
 
     def _incident_actions(self, parent, incident_id, attachment):
@@ -596,23 +721,40 @@ class CENRSApp:
         row.pack(anchor="w", fill="x", pady=(12, 0))
         if show_status:
             self.label(row, spaced("Your status"), "eyebrow", MAUVE).pack(side="left", padx=(0, 10))
+            chips = {}
             for status in STATUSES:
-                bg, fg = STATUS_COLORS[status]
-                b = tk.Button(row, text=status.replace("_", " "), bg=CARD, fg=bg, relief="flat", bd=0,
-                              highlightthickness=1, highlightbackground=bg, activebackground=bg,
-                              activeforeground=fg, cursor="hand2", font=self.fonts.small_bold, padx=10, pady=3,
-                              command=lambda s=status: self.do_status(incident_id, s))
-                b.pack(side="left", padx=(0, 6))
+                color, text_on = STATUS_COLORS[status]
+                chip = Chip(row, status.replace("_", " "), lambda s=status: self.do_status(incident_id, s),
+                            self.fonts, color=color, text_on=text_on, padx=10, pady=3)
+                chip.pack(side="left", padx=(0, 6))
+                chips[status] = chip
+            note = self.label(row, "", "small", MUTED)
+            note.pack(side="left", padx=(6, 0))
+            chips["_note"] = note
+            self.status_chips.setdefault(incident_id, []).append(chips)
+            self._paint_status(incident_id)
         if show_download:
             self._download_button(row, incident_id, attachment).pack(side="right")
         return row
+
+    def _paint_status(self, incident_id):
+        """Fills in the status this user reported for an incident, on every card that shows it."""
+        current = self.my_statuses.get(incident_id)
+        rows = [r for r in self.status_chips.get(incident_id, []) if r["_note"].winfo_exists()]
+        self.status_chips[incident_id] = rows
+        for chips in rows:
+            for status in STATUSES:
+                chips[status].set_selected(status == current)
+            chips["_note"].configure(text="Sent to the emergency team. Tap another to change it." if current else
+                                     "Let the emergency team know how you are.")
 
     def _download_button(self, parent, incident_id, attachment):
         available = hasattr(self.client, "download_attachment")
         b = button(parent, f"Download {attachment}", lambda: self.do_download(incident_id, attachment),
                    "secondary", self.fonts, padx=10, pady=3)
         if not available:
-            b.configure(state="disabled", text="Download (not available yet)")
+            b.set_text("Download (not available yet)")
+            b.set_enabled(False)
         return b
 
     # ----- active incidents -----
@@ -671,6 +813,11 @@ class CENRSApp:
             child.destroy()
         selected = self.active_table.selection()
         record = next((r for r in self.active_records if selected and r["Incident_ID"] == selected[0]), None)
+        if record is None and not self.active_records:
+            self.label(self.active_detail, "All quiet.", "h2", INK).pack(anchor="w")
+            self.label(self.active_detail, "There are no active incidents on campus right now.",
+                       "body", MUTED).pack(anchor="w", pady=(4, 0))
+            return
         if record is None:
             self.label(self.active_detail, "Select an incident to see its details and report your status.",
                        "body", MUTED).pack(anchor="w")
@@ -821,7 +968,7 @@ class CENRSApp:
 
     def _refresh_attachment_hint(self):
         can_share = bool(self.client.tcp_port)
-        self.pub_att_button.configure(state="normal" if can_share else "disabled")
+        self.pub_att_button.set_enabled(can_share)
         self.pub_att_hint.configure(
             text=f"The file is copied into {SHARED_FOLDER}/ and subscribers download it from you over TCP port {self.client.tcp_port}."
             if can_share else "Attachments need a TCP port; register with one to share files.")
@@ -965,6 +1112,24 @@ class CENRSApp:
         except OSError:
             pass
 
+    def _statuses_path(self):
+        return os.path.join(PROFILE_DIR, f"statuses_{self.client.local_udp_port}.json")
+
+    def _save_my_statuses(self):
+        try:
+            os.makedirs(PROFILE_DIR, exist_ok=True)
+            with open(self._statuses_path(), "w") as f:
+                json.dump(self.my_statuses, f)
+        except OSError:
+            pass
+
+    def _load_my_statuses(self):
+        try:
+            with open(self._statuses_path()) as f:
+                self.my_statuses = json.load(f)
+        except (OSError, ValueError):
+            self.my_statuses = {}
+
     def _load_my_incidents(self):
         try:
             with open(self._incidents_path()) as f:
@@ -1066,19 +1231,21 @@ class CENRSApp:
         sent_type, payload = request if request else (None, {})
 
         if msg_type == "REGISTERED":
-            self.my_incidents = {}
+            self.my_incidents, self.my_statuses = {}, {}
             self._save_my_incidents()
+            self._save_my_statuses()
             self.show_dashboard()
             self.toast(f"Registered as {self.client.name} ({self.client.role}).")
         elif msg_type == "REGISTER-DENIED":
             self.reg_button.configure(text="Register  →", state="normal")
             self.reg_error.configure(text=f"Registration denied: {readable(data.get('Reason'))}.")
         elif msg_type == "DE-REGISTERED":
-            try:
-                os.remove(self._incidents_path())
-            except OSError:
-                pass
-            self.my_incidents = {}
+            for path in (self._incidents_path(), self._statuses_path()):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+            self.my_incidents, self.my_statuses = {}, {}
             self.clear_feed()
             self.shown_alerts.clear()
             self.banner.pack_forget()
@@ -1152,7 +1319,12 @@ class CENRSApp:
                 self.refresh_my_incidents()
             self.toast(f"Closed {data.get('Incident_ID')}. ALL_CLEAR sent to subscribers.")
         elif msg_type == "STATUS_RECORDED":
-            self.toast(f"Status {payload.get('Status', '').replace('_', ' ')} recorded for {payload.get('Incident_ID')}.")
+            incident_id, status = payload.get("Incident_ID"), payload.get("Status")
+            if incident_id and status:
+                self.my_statuses[incident_id] = status
+                self._save_my_statuses()
+                self._paint_status(incident_id)
+            self.toast(f"Thanks. The emergency team now sees you as {(status or '').replace('_', ' ')} for {incident_id}.")
         elif msg_type in ("ALERT_DENIED", "STATUS_REJECTED"):
             what = ACTION_NAMES.get(sent_type, "your request")
             self.toast(f"{what[0].upper() + what[1:]} was refused: {readable(data.get('Reason'))}.", error=True)

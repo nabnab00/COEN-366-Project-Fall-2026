@@ -137,6 +137,48 @@ class TestGUI(ClientTestCase):
         self.deliver("ALERT_CLOSED", max(self.client.pending), {"Incident_ID": "INC007"})
         self.assertEqual(self.app.my_incidents["INC007"]["status"], "CLOSED")
 
+    def alert(self, incident_id, severity, rq):
+        self.deliver("ALERT", rq, {"Incident_ID": incident_id, "Version": 1, "Category": "FIRE", "Location": "HALL",
+                                   "Severity": severity, "Title": incident_id, "Description": "", "Attachment": "NONE"})
+
+    def test_feed_filter(self):
+        self.alert("INC001", "CRITICAL", 40)
+        self.alert("INC002", "INFO", 41)
+        self.alert("INC003", "CRITICAL", 42)
+        self.app.feed_filter_bar.set("CRITICAL")
+        self.assertEqual(len(self.cards()), 2)
+        self.assertIn("Showing 2 of 3", self.app.feed_count.cget("text"))
+        self.app.feed_filter_bar.set("WARNING")
+        self.assertEqual(self.cards(), [])
+        self.assertTrue(self.app.feed_empty.winfo_manager())  # "No warning alerts."
+        self.app.feed_filter_bar.set("ALL")
+        self.assertEqual(len(self.cards()), 3)
+        self.alert("INC004", "WARNING", 43)  # new alerts still go on top
+        self.assertIs(self.cards()[0], self.app.feed_cards[0][0])
+
+    def test_reported_status_is_remembered(self):
+        self.alert("INC001", "WARNING", 40)
+        with contextlib.redirect_stdout(self.out):
+            self.client.status_report("INC001", "SAFE")
+        self.deliver("STATUS_RECORDED", max(self.client.pending), {"Incident_ID": "INC001"})
+        chips = self.app.status_chips["INC001"][0]
+        self.assertTrue(chips["SAFE"].selected)
+        self.assertFalse(chips["NEED_HELP"].selected)
+        self.assertEqual(self.app.my_statuses, {"INC001": "SAFE"})
+        self.deliver("ALERT_UPDATE", 41, {"Incident_ID": "INC001", "Version": 2, "Severity": "CRITICAL",
+                                          "Title": "Worse", "Description": "", "Attachment": "NONE"})
+        self.assertTrue(self.app.status_chips["INC001"][1]["SAFE"].selected)  # the update card shows it too
+        self.deliver("ALL_CLEAR", 42, {"Incident_ID": "INC001", "Version": 3, "Message": "Over"})
+        self.assertEqual(self.app.my_statuses, {})
+
+    def test_unread_count_in_title(self):
+        self.app.show_page("subs")
+        self.alert("INC001", "INFO", 40)
+        self.alert("INC002", "INFO", 41)
+        self.assertTrue(self.root.title().startswith("(2) "))
+        self.app.show_page("feed")
+        self.assertFalse(self.root.title().startswith("("))
+
     def test_denial_is_shown(self):
         with contextlib.redirect_stdout(self.out):
             self.client.status_report("INC009", "SAFE")
