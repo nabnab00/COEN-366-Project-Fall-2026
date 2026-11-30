@@ -18,6 +18,7 @@ class CENRSClient:
         self.profile_path = PROFILE_DIR + profile_path
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.peer_file_server = None
+        self.tcp_port = 0
 
         try:
             self.sock.bind(('', local_port))
@@ -165,9 +166,14 @@ class CENRSClient:
                 print("No matching pending request.")
                 return
 
+        _, payload = pending_request
+
         if msg_type == "ALERT_ACCEPTED":
             print("Alert published successfully.")
             print("Incident ID:", data["Incident_ID"])
+            attachment = payload.get("Attachment", "NONE")
+            if self.peer_file_server and attachment and attachment != "NONE":
+                self.peer_file_server.authorize_attachment(data["Incident_ID"], attachment)
 
         elif msg_type == "ALERT_UPDATED":
             print("Alert updated successfully.")
@@ -178,16 +184,14 @@ class CENRSClient:
             print("Alert closed successfully.")
             print("Incident ID:", data["Incident_ID"])
             if self.peer_file_server:
-                self.peer_file_server.revoke_attachment(
-                data["Incident_ID"]
-        )
+                self.peer_file_server.revoke_attachment(data["Incident_ID"])
 
         elif msg_type == "STATUS_RECORDED":
             print("Status report recorded successfully.")
 
         else:
             print("Request denied:", data.get("Reason"))
-        
+
 
     def handle_registration_reply(self, msg: dict):
         """Handles registration-related replies from the server."""
@@ -219,10 +223,8 @@ class CENRSClient:
             if msg_type == "REGISTERED":
                 self.name = payload["Name"]
                 self.role = payload["Role"]
-                if self.role in ("PUBLISHER", "BOTH"):
-                    tcp_port = payload["TCP_Port"]
-                    self.peer_file_server = PeerFileServer(tcp_port)
-                    self.peer_file_server.start()
+                self.tcp_port = payload.get("TCP_Port", 0) or 0
+                self._start_peer_file_server()
                 self.subscriptions.clear()
                 self.save_profile()
                 print(f"Registered successfully as {self.name} ({self.role})")
@@ -237,6 +239,7 @@ class CENRSClient:
                 self.delete_profile()
                 self.name = None
                 self.role = None
+                self.tcp_port = 0
                 self.subscriptions.clear()
                 self.seen_alerts.clear()
 
@@ -425,6 +428,16 @@ class CENRSClient:
             "Status": status.strip().upper()
         })
 
+    def _start_peer_file_server(self):
+        """Start the publisher TCP file server when this client has a TCP port."""
+        if self.role not in ("PUBLISHER", "BOTH") or not self.tcp_port:
+            return
+        if self.peer_file_server:
+            self.peer_file_server.stop()
+            self.peer_file_server = None
+        self.peer_file_server = PeerFileServer(self.tcp_port)
+        self.peer_file_server.start()
+
     # Helper functions to save client profile locally
     def save_profile(self):
         folder = os.path.dirname(self.profile_path)
@@ -435,6 +448,7 @@ class CENRSClient:
                 "name": self.name,
                 "role": self.role,
                 "udp_port": self.local_udp_port,
+                "tcp_port": self.tcp_port,
                 "subscriptions": list(self.subscriptions),
             }, f)
 
@@ -476,11 +490,13 @@ if __name__ == "__main__":
     if profile is not None:
         client.name = profile["name"]
         client.role = profile["role"]
+        client.tcp_port = profile.get("tcp_port", 0) or 0
         client.subscriptions = {
             tuple(pair) for pair in profile.get("subscriptions", [])
         }
+        client._start_peer_file_server()
         print(f"Restored {client.name} on UDP port {client.local_udp_port}")
-        
+
     client.start()
     
     time.sleep(0.5)
