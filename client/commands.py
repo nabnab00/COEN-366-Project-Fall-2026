@@ -3,7 +3,20 @@ import time
 def run_menu_commands(client):
     """Simple text menu so the user can use CENRS from the terminal."""
     while True:
-        print("\n1) Register  2) Deregister  3) Subscribe  4) Unsubscribe  5) List subscriptions 6) Publish Alert 7) Update Alert 8) Close Alert 9) Status Report  q) Quit")
+        print(
+            "\n"
+            "1) Register\n"
+            "2) Deregister\n"
+            "3) Subscribe\n"
+            "4) Unsubscribe\n"
+            "5) List subscriptions\n"
+            "6) Publish Alert\n"
+            "7) Update Alert\n"
+            "8) Close Alert\n"
+            "9) Status Report\n"
+            "10) Get Active Alerts\n"
+            "q) Quit"
+        )
         choice = input("> ").strip().lower()
 
         if choice == "1":

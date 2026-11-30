@@ -428,6 +428,8 @@ class CENRSClient:
 
                 reply = tcp.recv_message()
                 log_recv(self.log, self.server_tcp_addr, reply["type"], reply["rq"], reply["data"], tcp=True)
+                if reply["rq"] != rq_num:
+                    raise MalformedMessageError(f"Unexpected rq {reply['rq']!r}, expected {rq_num}")
                 if reply["type"] != "ACTIVE_ALERTS":
                     print(f"Request denied: {reply['data'].get('Reason', 'unknown reason')}")
                     return None
@@ -440,6 +442,8 @@ class CENRSClient:
                 for _ in range(count):
                     record = tcp.recv_message()
                     log_recv(self.log, self.server_tcp_addr, record["type"], record["rq"], record["data"], tcp=True)
+                    if record["type"] != "ACTIVE_ALERT" or record["rq"] != rq_num:
+                        raise MalformedMessageError(f"Expected ACTIVE_ALERT rq={rq_num}, got {record['type']} rq={record['rq']}")
                     records.append(record["data"])
         except (OSError, ConnectionClosedError, MalformedMessageError) as e:
             self.log.error(f"GET_ACTIVE_ALERTS rq={rq_num} failed: {e}")

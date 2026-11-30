@@ -115,6 +115,12 @@ class TestActiveAlertsOverTCP(ServerTestCase):
         self.addCleanup(os.chdir, old_cwd)
         client = CENRSClient(server_port=SERVER[1])
         self.addCleanup(client.sock.close)
+        # close log handlers so Windows can delete the temp folder
+        def close_client_log():
+            for handler in client.log.handlers[:]:
+                handler.close()
+                client.log.removeHandler(handler)
+        self.addCleanup(close_client_log)
         client.name = "Alice"  # registered above from the same IP
 
         with contextlib.redirect_stdout(io.StringIO()) as out:

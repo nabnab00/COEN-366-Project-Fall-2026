@@ -165,6 +165,11 @@ Otherwise the client restores a profile that the other server has never heard of
 | `3` | Subscribe | location, category |
 | `4` | Unsubscribe | location, category |
 | `5` | List subscriptions | — |
+| `6` | Publish alert | category, location, severity, title, description, attachment |
+| `7` | Update alert | incident ID, severity, title, description |
+| `8` | Close alert | incident ID, reason |
+| `9` | Status report | incident ID, status (`SAFE`/`NEED_HELP`/`LEFT_AREA`) |
+| `10` | Get active alerts | active incidents matching your subscriptions |
 | `q` | Quit | — |
 
 Locations: `HALL`, `EV`, `JMSB`, `LOYOLA`, `SGW`, `ALL`
