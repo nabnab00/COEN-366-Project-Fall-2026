@@ -1,11 +1,10 @@
-
-
 import socket
 import threading
 import hashlib
 from pathlib import Path
 
-from shared.tcp import TCPConnection, MAX_FILE_SIZE
+from shared.protocol import MalformedMessageError
+from shared.tcp import TCPConnection, ConnectionClosedError, MAX_FILE_SIZE
 
 
 class PeerFileServer:
@@ -17,6 +16,7 @@ class PeerFileServer:
 
         self.sock = None
         self.incident_files = {}
+        self.lock = threading.Lock()
 
     def accept_clients(self):
         """Handle each subscriber in a new thread."""
@@ -38,11 +38,13 @@ class PeerFileServer:
 
     def authorize_attachment(self, incident_id, filename):
         """Store which file belongs to each incident."""
-        self.incident_files[incident_id] = filename
+        with self.lock:
+            self.incident_files[incident_id] = filename
 
     def revoke_attachment(self, incident_id):
         """Remove an attachment when its incident closes."""
-        self.incident_files.pop(incident_id, None)
+        with self.lock:
+            self.incident_files.pop(incident_id, None)
 
     def start(self):
         """Start TCP listener."""
@@ -100,7 +102,9 @@ class PeerFileServer:
                     return
 
                 # Check that this file belongs to the incident
-                if self.incident_files.get(incident_id) != filename:
+                with self.lock:
+                    authorized = self.incident_files.get(incident_id) == filename
+                if not authorized:
                     self.send_error(
                         tcp, rq, incident_id, filename,
                         "Unknown_Incident_Or_File"
@@ -159,7 +163,7 @@ class PeerFileServer:
                         reply["data"].get("Reason")
                     )
 
-            except (OSError, ValueError, ConnectionError) as e:
+            except (OSError, ValueError, ConnectionError, ConnectionClosedError, MalformedMessageError) as e:
                 print("File transfer error:", e)
 
     def stop(self):
