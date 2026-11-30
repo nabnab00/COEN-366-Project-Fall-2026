@@ -57,6 +57,12 @@ PUBLISHER_ROLES = ("PUBLISHER", "BOTH")
 SUBSCRIBER_ROLES = ("SUBSCRIBER", "BOTH")
 
 REPLY_TIMEOUT_MS = 4000
+ACTION_NAMES = {  # how requests are described to the user
+    "REGISTER": "your registration", "DE-REGISTER": "your de-registration",
+    "SUBSCRIBE": "your subscription", "UNSUBSCRIBE": "your unsubscribe request",
+    "STATUS_REPORT": "your status report", "PUBLISH_ALERT": "your alert",
+    "UPDATE_ALERT": "your update", "CLOSE_ALERT": "your close request",
+}
 SHARED_FOLDER = Path("shared_files")  # where the peer file server reads attachments from
 
 
@@ -194,8 +200,8 @@ class CENRSApp:
     PAGES = [  # key, nav label, eyebrow, heading, subtitle
         ("feed", "Live alerts", "Campus emergency notification · Live", "Every alert counts.",
          "Alerts for your subscriptions arrive here the moment they are published."),
-        ("active", "Active incidents", "Get active alerts · TCP", "What's happening now.",
-         "Every active incident matching your subscriptions, fetched from the server over TCP."),
+        ("active", "Active incidents", "Ongoing incidents", "What's happening now.",
+         "Every incident still in progress that matches your subscriptions."),
         ("subs", "Subscriptions", "Locations and categories", "Choose what you hear about.",
          "ALL works as a wildcard: ALL / FIRE covers a fire at any location."),
         ("publish", "Publish", "Publisher tools", "Raise an alert.",
@@ -332,7 +338,7 @@ class CENRSApp:
         steps.pack(anchor="w", pady=(28, 0))
         for n, text in enumerate(("Register with a name and a role.",
                                   "Subscribe to the buildings and categories you care about.",
-                                  "Alerts arrive live; CRITICAL ones are acknowledged automatically."), start=1):
+                                  "Alerts arrive the moment they're published, and urgent ones are confirmed for you."), start=1):
             row = tk.Frame(steps, bg=CREAM)
             row.pack(anchor="w", pady=4)
             tk.Label(row, text=str(n), bg=GOLD, fg=INK, font=self.fonts.small_bold, width=2).pack(side="left")
@@ -343,7 +349,7 @@ class CENRSApp:
         inner = tk.Frame(card, bg=CARD)
         inner.pack(padx=28, pady=24, fill="both")
         self.label(inner, "Register", "h1", INK).pack(anchor="w")
-        self.label(inner, "Sends REGISTER to the Emergency Server.", "small", MUTED).pack(anchor="w", pady=(0, 16))
+        self.label(inner, "Join the campus alert network.", "small", MUTED).pack(anchor="w", pady=(0, 16))
 
         self.field_label(inner, "Name").pack(anchor="w")
         self.reg_name = self.entry(inner, 34)
@@ -355,11 +361,11 @@ class CENRSApp:
                                   command=lambda v: self._toggle_tcp_field())
         self.reg_role.pack(anchor="w", pady=(4, 14))
 
-        self.reg_tcp_label = self.field_label(inner, "TCP port for sharing attachments")
+        self.reg_tcp_label = self.field_label(inner, "File-sharing port")
         self.reg_tcp_label.pack(anchor="w")
         self.reg_tcp = self.entry(inner, 12)
         self.reg_tcp.pack(anchor="w", pady=(4, 4), ipady=5)
-        self.reg_tcp_hint = self.label(inner, "Publishers need a port from 1024 to 65535.", "small", MUTED)
+        self.reg_tcp_hint = self.label(inner, "", "small", MUTED)
         self.reg_tcp_hint.pack(anchor="w", pady=(0, 16))
 
         self.reg_error = self.label(inner, "", "small_bold", CRIMSON, wraplength=320)
@@ -373,8 +379,8 @@ class CENRSApp:
         needs_tcp = self.reg_role.get() in PUBLISHER_ROLES
         self.reg_tcp.configure(state="normal" if needs_tcp else "disabled",
                                disabledbackground=CREAM)
-        self.reg_tcp_hint.configure(text="Publishers need a port from 1024 to 65535." if needs_tcp
-                                    else "Subscribers don't need a TCP port.")
+        self.reg_tcp_hint.configure(text="Publishers share attachments on this port (1024 to 65535)." if needs_tcp
+                                    else "Only publishers need a file-sharing port.")
 
     def do_register(self):
         name = self.reg_name.get().strip()
@@ -388,7 +394,7 @@ class CENRSApp:
             try:
                 tcp_port = int(self.reg_tcp.get().strip())
             except ValueError:
-                self.reg_error.configure(text="TCP port must be a number from 1024 to 65535.")
+                self.reg_error.configure(text="The file-sharing port must be a number from 1024 to 65535.")
                 return
         self.reg_button.configure(text="Waiting for the server…", state="disabled")
         self.send_request("REGISTER", self.client.register, name, role, tcp_port)
@@ -563,8 +569,10 @@ class CENRSApp:
         attachment = data.get("Attachment")
         if attachment and attachment != "NONE":
             meta.append(f"Attachment: {attachment}")
-        if severity == "CRITICAL" or msg_type == "ALL_CLEAR":
-            meta.append("ALERT_ACK sent")
+        if msg_type == "ALL_CLEAR":
+            meta.append("✓ Receipt confirmed")
+        elif severity == "CRITICAL":
+            meta.append("✓ Receipt confirmed: the emergency team knows you got this alert")
         if meta:
             self.label(inner, "      ".join(meta), "small", MUTED).pack(anchor="w", pady=(8, 0))
 
@@ -633,7 +641,7 @@ class CENRSApp:
     def refresh_active(self):
         if self.client.name is None:
             return
-        self.active_info.configure(text="Asking the server over TCP…")
+        self.active_info.configure(text="Checking for active incidents…")
 
         def work():
             records = self.client.get_active_alerts()
@@ -1004,7 +1012,7 @@ class CENRSApp:
         try:
             method(*args)
         except OSError as e:
-            self.toast(f"Could not send {label}: {e}", error=True)
+            self.toast(f"Could not send {ACTION_NAMES.get(label, label)}: {e}", error=True)
             self.reg_button.configure(text="Register  →", state="normal")
             return
         with self.client.lock:
@@ -1016,7 +1024,7 @@ class CENRSApp:
         with self.client.lock:
             missing = self.client.pending.pop(rq, None)
         if missing is not None:
-            self.toast(f"No reply to {label} from the server at {self.server_label}. Is it running?", error=True)
+            self.toast(f"The server at {self.server_label} didn't answer {ACTION_NAMES.get(label, label)}. Is it running?", error=True)
             if label == "REGISTER":
                 self.reg_button.configure(text="Register  →", state="normal")
                 self.reg_error.configure(text="The server did not answer. Check that it is running.")
@@ -1087,8 +1095,14 @@ class CENRSApp:
             elif msg_type == "UNSUBSCRIBED":
                 self.toast(f"Unsubscribed from {where}.")
             else:
-                self.toast(f"{sent_type or 'Request'} {where}: {readable(data.get('Reason'))}",
-                           error=data.get("Reason") not in ("Already_Subscribed", "Not_Subscribed"))
+                reason = data.get("Reason")
+                if reason == "Already_Subscribed":
+                    self.toast(f"You're already subscribed to {where}.")
+                elif reason == "Not_Subscribed":
+                    self.toast(f"You weren't subscribed to {where}.")
+                else:
+                    verb = "unsubscribe from" if sent_type == "UNSUBSCRIBE" else "subscribe to"
+                    self.toast(f"Couldn't {verb} {where}: {readable(reason)}.", error=True)
 
         elif msg_type in ("ALERT", "ALERT_UPDATE", "ALL_CLEAR"):
             key = (data.get("Incident_ID"), data.get("Version"))
@@ -1140,8 +1154,8 @@ class CENRSApp:
         elif msg_type == "STATUS_RECORDED":
             self.toast(f"Status {payload.get('Status', '').replace('_', ' ')} recorded for {payload.get('Incident_ID')}.")
         elif msg_type in ("ALERT_DENIED", "STATUS_REJECTED"):
-            what = (sent_type or "Request").replace("_", " ").title()
-            self.toast(f"{what} denied: {readable(data.get('Reason'))}", error=True)
+            what = ACTION_NAMES.get(sent_type, "your request")
+            self.toast(f"{what[0].upper() + what[1:]} was refused: {readable(data.get('Reason'))}.", error=True)
             if sent_type == "PUBLISH_ALERT":
                 self.pub_error.configure(text=f"Denied: {readable(data.get('Reason'))}")
 

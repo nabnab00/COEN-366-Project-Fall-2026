@@ -110,6 +110,22 @@ class TestGUI(ClientTestCase):
         self.assertIn("ALL CLEAR", newest.cget("text"))
         self.assertNotIn("INC001", self.app.alert_actions)  # status buttons removed once cleared
 
+    def test_cards_use_plain_wording(self):
+        def card_text():
+            texts = []
+            def walk(w):
+                if isinstance(w, tk.Label):
+                    texts.append(w.cget("text"))
+                for child in w.winfo_children():
+                    walk(child)
+            walk(self.app.feed.inner)
+            return " ".join(texts)
+        self.deliver("ALERT", 40, {"Incident_ID": "INC001", "Version": 1, "Category": "FIRE", "Location": "HALL",
+                                   "Severity": "CRITICAL", "Title": "Fire", "Description": "Go", "Attachment": "NONE"})
+        self.deliver("ALL_CLEAR", 41, {"Incident_ID": "INC001", "Version": 2, "Message": "Over"})
+        self.assertIn("Receipt confirmed: the emergency team knows you got this alert", card_text())
+        self.assertNotIn("ALERT_ACK", card_text())
+
     def test_publish_reply_adds_my_incident(self):
         with contextlib.redirect_stdout(self.out):
             self.client.publish_alert("FIRE", "HALL", "WARNING", "Smoke", "Floor 2", "NONE")
