@@ -8,6 +8,7 @@ Campus Emergency Notification and Response System (CENRS)
   - [Commands for your operating system](#commands-for-your-operating-system)
   - [Starting the server](#starting-the-server)
   - [Starting a client](#starting-a-client)
+  - [Desktop app](#desktop-app)
   - [Example session](#example-session)
   - [Resetting everything](#resetting-everything)
   - [Current limitations](#current-limitations)
@@ -45,7 +46,9 @@ COEN-366-Project-Fall-2026/
 │   └── server_state.py       users, incidents, status reports, delivery status; saved to and loaded from a JSON file
 ├── client/
 │   ├── client_app.py         CENRSClient: sends requests, receives replies on a background thread, saves its profile
-│   └── commands.py           the terminal menu
+│   ├── commands.py           the terminal menu
+│   ├── gui.py                the desktop app (Tkinter): same client, with windows instead of the menu
+│   └── peer_file_server.py   a publisher's TCP file server for attachments
 ├── shared/                   code used by both server and client
 │   ├── protocol.py           message encoding and decoding
 │   ├── tcp.py                TCP framing: JSON header line + read/write exact byte counts
@@ -77,6 +80,7 @@ Run every command from the repository root, one terminal per process.
 ### Requirements
 - Python 3.10 or later
 - No packages to install: the code only uses Python's standard library
+- The desktop app uses Tkinter, which comes with the python.org installers for Windows and macOS. On Linux, install it with `sudo apt install python3-tk` if `import tkinter` fails.
 
 ### Commands for your operating system
 The rest of this README writes commands with `python3`, as on macOS and Linux.
@@ -180,6 +184,30 @@ Otherwise the client restores a profile that the other server has never heard of
 Locations: `HALL`, `EV`, `JMSB`, `LOYOLA`, `SGW`, `ALL`
 Categories: `FIRE`, `SECURITY`, `WEATHER`, `POWER`, `BUILDING`, `GENERAL`, `ALL`
 `ALL` is a wildcard: `ALL/FIRE` matches a fire alert at any location.
+
+### Desktop app
+`client/gui.py` is a window-based version of the client. It runs the same `CENRSClient`, so every button sends the same UDP and TCP messages as the menu, and they appear in the logs as usual. It takes the same arguments as the text client and restores the same saved profiles, so you can switch between the two.
+
+```bash
+py -m client.gui 6101                      # Windows
+python3 -m client.gui 6101                 # macOS / Linux
+python3 -m client.gui 6101 --server-port 5099 --server-tcp-port 5099
+```
+
+| Page | What it does | Messages |
+|------|--------------|----------|
+| Register | name, role and (for publishers) a TCP port | `REGISTER` |
+| Live alerts | alerts as they arrive, newest first, coloured by severity; a banner for CRITICAL alerts; buttons to report SAFE / NEED HELP / LEFT AREA | `ALERT`, `ALERT_UPDATE`, `ALL_CLEAR`, `ALERT_ACK` (automatic), `STATUS_REPORT` |
+| Active incidents | every active incident matching your subscriptions, with details and status buttons | `GET_ACTIVE_ALERTS` (TCP) |
+| Subscriptions | add and remove location/category pairs, including `ALL` | `SUBSCRIBE`, `UNSUBSCRIBE` |
+| Publish (PUBLISHER and BOTH only) | publish with an optional attachment (copied into `shared_files/` for the file server), then update or close your incidents | `PUBLISH_ALERT`, `UPDATE_ALERT`, `CLOSE_ALERT` |
+| Activity | the client's log, live: every message sent and received, TCP lines marked | — |
+| Deregister (top right) | removes the registration and the saved profile | `DE-REGISTER` |
+
+- **No reply:** if the server doesn't answer a request within 4 seconds, the app says so in the bar at the bottom.
+- **Your incidents** are remembered in `profiles/incidents_<udp_port>.json`, so they are still listed after a restart.
+- **Attachment downloads:** the Download button turns on by itself once `CENRSClient` has a `download_attachment(incident_id, file_name)` method (P3-05). Until then it shows "not available yet".
+- **How it connects:** the app adds a listener to `client.listeners`. After the client handles each server message, it calls `listener(msg, request)`, where `request` is the `(msg_type, payload)` that message answers. Tkinter can only be updated from its own thread, so the listener puts each message on a queue that the window reads every 100 ms.
 
 ### Example session
 ```bash
@@ -404,6 +432,7 @@ Run the tests **before every push / pull request**.
 |------|--------|
 | `tests/helpers.py` | shared setup: start/stop server, fake clients, `register`, `subscribe`, `unsubscribe`, `saved_state` |
 | `tests/test_tcp.py` | TCP framing (`shared/tcp.py`) and the server's threaded TCP loop |
+| `tests/test_gui.py` | `client.listeners`, and the desktop app reacting to server messages (newest alert first, duplicates skipped, publish/close replies, denials). The app tests are skipped if Tkinter or a display is not available |
 | `tests/test_registration.py` | REGISTER and DE-REGISTER, including denial reasons |
 | `tests/test_subscriptions.py` | SUBSCRIBE, UNSUBSCRIBE, and wildcard matching |
 | `tests/test_persistence.py` | recovery after a crash: users, incidents, status reports, alert recipients, delivery status, and concurrent clients |

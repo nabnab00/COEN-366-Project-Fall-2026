@@ -38,6 +38,7 @@ class CENRSClient:
         self.lock = threading.Lock()      # guards subscriptions and pending lists
         self.log.info(f"Client initialized. Listening on UDP port {self.local_udp_port}")
         self.seen_alerts = set()
+        self.listeners = []               # functions called as listener(msg, request) after each server message (used by the GUI)
 
 
     def listen_for_alerts(self):
@@ -65,6 +66,18 @@ class CENRSClient:
     def handle_incoming_message(self, msg: dict):
         """Routes an incoming message to the right handler based on its type."""
         msg_type = msg["type"]
+        with self.lock:
+            request = self.pending.get(msg["rq"])  # the (msg_type, payload) this reply answers, if any
+        try:
+            self._dispatch(msg, msg_type)
+        finally:
+            for listener in list(self.listeners):
+                try:
+                    listener(msg, request)
+                except Exception:
+                    self.log.exception(f"Listener failed for {msg_type} (RQ: {msg['rq']})")
+
+    def _dispatch(self, msg: dict, msg_type: str):
         if msg_type in ("REGISTERED", "REGISTER-DENIED", "DE-REGISTERED", "DEREGISTER-DENIED"):
             self.handle_registration_reply(msg)
         elif msg_type in ("SUBSCRIBED", "SUBSCRIPTION-DENIED", "UNSUBSCRIBED", "UNSUBSCRIPTION-DENIED"):
