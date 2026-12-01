@@ -9,4 +9,7 @@ logs/
 server_state.json
 server_states/
 
+downloads/
+shared_files/
+
 .vscode/
