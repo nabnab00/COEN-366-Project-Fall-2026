@@ -1,3 +1,4 @@
+import os
 import socket
 import threading
 import hashlib
@@ -49,6 +50,10 @@ class PeerFileServer:
     def start(self):
         """Start TCP listener."""
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        # On Windows, SO_REUSEADDR lets a second socket bind a port that is already in use,
+        # so two publishers could share one TCP port without an error (same rule as the server)
+        if os.name != "nt":
+            self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.sock.bind(("0.0.0.0", self.tcp_port))
         self.sock.listen()
 

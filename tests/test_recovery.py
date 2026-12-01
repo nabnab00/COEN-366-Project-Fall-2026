@@ -1,4 +1,7 @@
-from tests.helpers import ServerTestCase
+import socket
+
+from shared.tcp import TCPConnection
+from tests.helpers import SERVER, ServerTestCase
 
 
 class TestRecovery(ServerTestCase):
@@ -132,6 +135,75 @@ class TestRecovery(ServerTestCase):
             saved["status_reports"][incident_id]["Alice"],
             "SAFE",
         )
+    def test_client_catches_up_after_restart(self):
+        publisher = self.new_client()
+        alice = self.new_client()
+
+        self.assertEqual(
+            self.register(
+                publisher, "CampusSecurity", "PUBLISHER", tcp_port=7001
+            )["type"],
+            "REGISTERED",
+        )
+        self.assertEqual(self.register(alice, "Alice")["type"], "REGISTERED")
+        self.assertEqual(
+            self.subscribe(alice, "Alice", "HALL", "FIRE")["type"],
+            "SUBSCRIBED",
+        )
+
+        alert = {
+            "Category": "FIRE",
+            "Location": "HALL",
+            "Severity": "WARNING",
+            "Title": "Fire alarm",
+            "Description": "Leave the building",
+            "Attachment": "map.pdf",
+        }
+        reply = self.request(publisher, "PUBLISH_ALERT", 10, alert)
+        self.assertEqual(reply["type"], "ALERT_ACCEPTED")
+        incident_id = reply["data"]["Incident_ID"]
+
+        # This active incident is outside Alice's subscription.
+        reply = self.request(
+            publisher, "PUBLISH_ALERT", 11, {**alert, "Location": "EV"}
+        )
+        self.assertEqual(reply["type"], "ALERT_ACCEPTED")
+
+        reply = self.request(
+            publisher,
+            "UPDATE_ALERT",
+            12,
+            {
+                "Incident_ID": incident_id,
+                "Severity": "WARNING",
+                "Title": "Fire controlled",
+                "Description": "Remain outside",
+            },
+        )
+        self.assertEqual(reply["type"], "ALERT_UPDATED")
+
+        # Restart the server. Alice stays registered and sends no new REGISTER.
+        self.stop_server()
+        self.start_server()
+
+        # SERVER works here if the test helper uses the default TCP port,
+        # which is the same port number as UDP.
+        with TCPConnection(socket.create_connection(SERVER, timeout=2)) as tcp:
+            tcp.send_message("GET_ACTIVE_ALERTS", 30, {"Name": "Alice"})
+
+            summary = tcp.recv_message()
+            self.assertEqual(summary["type"], "ACTIVE_ALERTS")
+            self.assertEqual(summary["rq"], 30)
+            self.assertEqual(summary["data"]["Number_Alerts"], 1)
+
+            record = tcp.recv_message()
+            self.assertEqual(record["type"], "ACTIVE_ALERT")
+            self.assertEqual(record["rq"], 30)
+            self.assertEqual(record["data"]["Incident_ID"], incident_id)
+            self.assertEqual(record["data"]["Version"], 2)
+            self.assertEqual(record["data"]["Title"], "Fire controlled")
+            self.assertEqual(record["data"]["Status"], "ACTIVE")
+
 
 class TestPendingDeliveryRecovery(ServerTestCase):
     # Keep the ACK timeout long so the test can crash the server
