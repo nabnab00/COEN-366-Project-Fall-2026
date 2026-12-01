@@ -47,10 +47,10 @@ COEN-366-Project-Fall-2026/
 │   ├── active_alerts.py      GET_ACTIVE_ALERTS over TCP
 │   ├── acks.py               ALERT_ACK handling
 │   ├── retransmission.py     CRITICAL / ALL_CLEAR retransmission timers
-│   └── server_state.py       users, incidents, status reports, delivery status; saved to and loaded from a JSON file
+│   ├── server_state.py       users, incidents, status reports, delivery status; saved to and loaded from a JSON file
+│   └── peer_file_server.py   publisher TCP peer: shares attachments from shared_files/
 ├── client/
 │   ├── client_app.py         CENRSClient: sends requests, receives replies on a background thread, saves its profile
-│   ├── peer_file_server.py   publisher TCP peer: shares attachments from shared_files/
 │   └── commands.py           the terminal menu
 ├── shared/                   code used by both server and client
 │   ├── protocol.py           message encoding and decoding
@@ -373,7 +373,7 @@ UDP attachment information coordination (2.9A). A SUBSCRIBER or BOTH client asks
 Direct publisher to subscriber TCP transfer (2.9B), after receiving `ATTACH_INFO`.
 
 1. Subscriber connects to `IP_Address`:`TCP_Port` and sends `GET_ATTACHMENT` with `Subscriber_Name`, `Incident_ID`, `File_Name`.
-2. Publisher (`client/peer_file_server.py`) serves files from `shared_files/`, one thread per connection. Which incidents it will serve is stored in the publisher's profile (`attachments`) so a restart re-authorizes the same files.
+2. Publisher (`server/peer_file_server.py`) serves files from `shared_files/`, one thread per connection. Which incidents it will serve is stored in the publisher's profile (`attachments`) so a restart re-authorizes the same files.
 3. On success the publisher sends `ATTACH_DATA` (`Incident_ID`, `File_Name`, `File_Size`, `Checksum`) then exactly `File_Size` raw bytes on the same connection.
 4. The subscriber reads with `recv_exact(File_Size)`, verifies the checksum, writes the file under `downloads/`, and replies `ATTACH_OK` or `ATTACH_ERROR`.
 
