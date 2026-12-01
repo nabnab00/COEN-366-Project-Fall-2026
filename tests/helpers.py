@@ -28,7 +28,7 @@ class ServerTestCase(unittest.TestCase):
             env={**os.environ, "PYTHONPATH": REPO}, # so "server" and "shared" can be imported
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
-        time.sleep(0.5) # give it time to bind the port
+        time.sleep(2) # give it time to bind the port
 
     def stop_server(self):
         if self.server.poll() is None:                 
