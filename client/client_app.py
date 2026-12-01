@@ -231,6 +231,8 @@ class CENRSClient:
 
         event = threading.Event() # event to wait for server reply
         
+        # step 1: request attachment information from server
+
         with self.lock:
             rq_num = self.rq_gen.get_next()
             self.attach_events[rq_num] = event # register the event for this rq
@@ -249,14 +251,15 @@ class CENRSClient:
                 return
         log_send(self.log, self.server_addr, "ATTACH_REQ", rq_num, payload) # log the request
 
-        # Event.wait returns False on timeout (after waiting for 5 seconds)
-        if not event.wait(timeout=5):
+        if not event.wait(timeout=5):# Event.wait returns False on timeout (after waiting for 5 seconds)
             with self.lock:
                 self.attach_events.pop(rq_num, None)
                 self.pending.pop(rq_num, None)
                 self.attach_replies.pop(rq_num, None)
             print("No attachment information received (timeout).")
             return
+
+        # step 2: receive and check attachment information from server
 
         with self.lock:
             reply = self.attach_replies.pop(rq_num, None)
@@ -277,42 +280,49 @@ class CENRSClient:
             file_name = reply["data"].get("File_Name")
             incident_id = reply["data"].get("Incident_ID", incident_id)
             peer_addr = (ip_address, tcp_port)
-            print(f"Requesting download of attachment from {ip_address}:{tcp_port}...")
 
-            # Download from the publisher over TCP
-            try:
-                with TCPConnection.connect(ip_address, tcp_port) as tcp:
-                    peer_rq = self.rq_gen.get_next() # get a new rq for the peer transfer
-                    payload = {
-                        "Subscriber_Name": self.name,
-                        "Incident_ID": incident_id,
-                        "File_Name": file_name,
-                    }
-                    tcp.send_message("GET_ATTACHMENT", peer_rq, payload) # send GET_ATTACHMENT request to publisher
-                    log_send(self.log, peer_addr, "GET_ATTACHMENT", peer_rq, payload, tcp=True)
+            # step 3: if attachment information is valid, retry peer download up to 3 times
 
-                    peer_reply = tcp.recv_message() # receive reply from publisher
-                    log_recv(self.log, peer_addr, peer_reply["type"], peer_reply["rq"], peer_reply["data"], tcp=True)
+            for attempt in range(1, 4):
+                print(f"Requesting download of attachment from {ip_address}:{tcp_port} (attempt {attempt}/3)...")
+                try:
+                    # connect to peer publisher directly via TCP
+                    with TCPConnection.connect(ip_address, tcp_port) as tcp:
+                        peer_rq = self.rq_gen.get_next() # get a new rq for the peer transfer
+                        payload = {
+                            "Subscriber_Name": self.name,
+                            "Incident_ID": incident_id,
+                            "File_Name": file_name,
+                        }
+                        tcp.send_message("GET_ATTACHMENT", peer_rq, payload) # send GET_ATTACHMENT request to publisher
+                        log_send(self.log, peer_addr, "GET_ATTACHMENT", peer_rq, payload, tcp=True)
 
-                    if peer_reply["rq"] != peer_rq:
-                        print("Unexpected RQ from publisher.")
-                        return
+                        peer_reply = tcp.recv_message() # receive reply from publisher
+                        log_recv(self.log, peer_addr, peer_reply["type"], peer_reply["rq"], peer_reply["data"], tcp=True)
 
-                    if peer_reply["type"] == "ATTACH_ERROR":
-                        print("Attachment request denied:", peer_reply["data"].get("Reason"))
-                        return
+                        if peer_reply["rq"] != peer_rq:
+                            print("Unexpected RQ from publisher.")
+                        elif peer_reply["type"] == "ATTACH_ERROR":
+                            print("Attachment request denied:", peer_reply["data"].get("Reason"))
+                        elif peer_reply["type"] != "ATTACH_DATA":
+                            print("Unexpected reply type:", peer_reply["type"])
+                        # if all checks pass, reply is ATTACH_DATA, so handle it
+                        elif self.handle_attach_data(tcp, peer_reply, peer_addr):
+                            return  # success
 
-                    if peer_reply["type"] != "ATTACH_DATA":
-                        print("Unexpected reply type:", peer_reply["type"])
-                        return
+                except (OSError, ConnectionClosedError, MalformedMessageError, ValueError) as e:
+                    self.log.error(
+                        f"Attachment download from {ip_address}:{tcp_port} "
+                        f"attempt {attempt}/3 failed: {e}"
+                    )
+                    print(f"Could not download attachment: {e}")
 
-                    # if all checks pass, reply is ATTACH_DATA, so handle it
-                    self.handle_attach_data(tcp, peer_reply, peer_addr)
+                if attempt < 3:
+                    print("Retrying...")
+                    time.sleep(0.5)
 
-            except (OSError, ConnectionClosedError, MalformedMessageError, ValueError) as e:
-                self.log.error(f"Attachment download from {ip_address}:{tcp_port} failed: {e}")
-                print(f"Could not download attachment: {e}")
-                return
+            print("Attachment download failed after 3 attempts.")
+            return
 
         else:
             print("Unexpected reply type:", reply["type"])
@@ -343,25 +353,25 @@ class CENRSClient:
         # receive file content bytes from publisher
         # recv_exact either returns exactly file_size bytes or raises ConnectionClosedError
         try:
-            file_content = tcp.recv_exact(file_size) # receive exact file content from publisher
+            file_content = tcp.recv_exact(file_size)
         except ConnectionClosedError:
             # connection already dead, usually cannot deliver ATTACH_ERROR
             try:
                 send_attach_error("Incomplete_Transfer")
             except (OSError, ConnectionClosedError):
                 print("Attachment error: Incomplete_Transfer")
-            return
+            return False
 
         # verify the checksum using SHA-256 hash
         if hashlib.sha256(file_content).hexdigest() != checksum:
             send_attach_error("Checksum_Mismatch")
-            return
+            return False
         
         # check if file name is valid
-        safe_name = os.path.basename(file_name or "") # get plain file name only (no paths)
-        if not safe_name: # if no file name, send ATTACH_ERROR
+        safe_name = os.path.basename(file_name or "")
+        if not safe_name:
             send_attach_error("Invalid_Request")
-            return
+            return False
         
         # save file content to downloads
         os.makedirs("downloads", exist_ok=True) # create downloads directory if it doesn't exist
@@ -377,6 +387,7 @@ class CENRSClient:
         tcp.send_message("ATTACH_OK", rq_num, ok_payload)
         log_send(self.log, peer_addr, "ATTACH_OK", rq_num, ok_payload, tcp=True)
         print(f"Downloaded attachment to {path}")
+        return True
 
 
 
