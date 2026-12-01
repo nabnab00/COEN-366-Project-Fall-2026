@@ -49,6 +49,12 @@ class CENRSClient:
             try:
                 data, addr = self.sock.recvfrom(4096)
             except OSError as e:
+                try:
+                    closed = self.sock.fileno() == -1 # check if socket is closed
+                except OSError:
+                    closed = True # if error, assume socket is closed
+                if closed:
+                    break # socket closed, so stop the thread
                 self.log.error(f"Socket error while receiving data: {e}")
                 continue
 
