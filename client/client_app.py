@@ -3,6 +3,7 @@ import threading
 import time
 import os, json, sys
 import argparse
+import hashlib
 from shared.protocol import MalformedMessageError, ProtocolMessage
 from shared.constants import RQGenerator, Role
 from shared.logger import get_logger, log_recv, log_send
@@ -36,6 +37,8 @@ class CENRSClient:
         self.subscriptions = set()   # subscribed (location, category) pairs
         self.pending = {}                 # rq_num -> (msg_type, payload) of requests waiting for a server reply
         self.lock = threading.Lock()      # guards subscriptions and pending lists
+        self.attach_replies = {}          # rq_num -> ATTACH_INFO / ATTACH_DENIED message received from server
+        self.attach_events = {}           # rq_num -> threading.Event (wakes download_attachment)
         self.log.info(f"Client initialized. Listening on UDP port {self.local_udp_port}")
         self.seen_alerts = set()
 
@@ -73,6 +76,8 @@ class CENRSClient:
             self.handle_alert(msg)
         elif msg_type in ("ALERT_ACCEPTED","ALERT_DENIED","ALERT_UPDATED","ALERT_CLOSED","STATUS_RECORDED","STATUS_REJECTED"):
             self.handle_incident_reply(msg)
+        elif msg_type in ("ATTACH_INFO", "ATTACH_DENIED"):
+            self.handle_attach_reply(msg)
         else:
             self.log.warning(f"Unknown message type: {msg_type!r} (RQ: {msg['rq']}), ignored.")
 
@@ -193,6 +198,186 @@ class CENRSClient:
 
         else:
             print("Request denied:", data.get("Reason"))
+
+
+
+    def handle_attach_reply(self, msg: dict):
+        """Called by the listener thread when ATTACH_INFO or ATTACH_DENIED arrives."""
+        rq_num = msg["rq"]
+        with self.lock:
+            event = self.attach_events.get(rq_num)
+            if event is None: # nobody is waiting for this rq
+                self.log.warning(f"Unexpected {msg['type']} (RQ: {rq_num}), ignoring.")
+                return
+            self.attach_replies[rq_num] = msg
+            event.set()  # wake up download_attachment
+
+
+
+    def download_attachment(self, incident_id, file_name):
+        """Ask the server where the attachment file is (UDP), then download it from the publisher (TCP)."""
+
+        if self.name is None:
+            print("You must register first.")
+            return
+        if self.role not in ("SUBSCRIBER", "BOTH"):
+            print("You must be a subscriber to download attachments.")
+            return
+
+        payload = {
+            "Incident_ID": incident_id, 
+            "File_Name": file_name
+        }
+
+        event = threading.Event() # event to wait for server reply
+        
+        with self.lock:
+            rq_num = self.rq_gen.get_next()
+            self.attach_events[rq_num] = event # register the event for this rq
+            self.pending[rq_num] = ("ATTACH_REQ", payload) # store the request message for this rq
+            data = ProtocolMessage.encode("ATTACH_REQ", rq_num, payload)
+            try:
+                self.sock.sendto(data, self.server_addr) # send request for attachment information to server
+            except OSError as e:
+                self.pending.pop(rq_num, None)
+                self.attach_events.pop(rq_num, None)
+                self.log.error(
+                    f"SEND -> {self.server_addr[0]}:{self.server_addr[1]}  "
+                    f"ATTACH_REQ rq={rq_num} FAILED: {e}"
+                )
+                print(f"Could not request attachment: {e}")
+                return
+        log_send(self.log, self.server_addr, "ATTACH_REQ", rq_num, payload) # log the request
+
+        # Event.wait returns False on timeout (after waiting for 5 seconds)
+        if not event.wait(timeout=5):
+            with self.lock:
+                self.attach_events.pop(rq_num, None)
+                self.pending.pop(rq_num, None)
+                self.attach_replies.pop(rq_num, None)
+            print("No attachment information received (timeout).")
+            return
+
+        with self.lock:
+            reply = self.attach_replies.pop(rq_num, None)
+            self.attach_events.pop(rq_num, None)
+            self.pending.pop(rq_num, None)
+
+        if reply is None:
+            print("No attachment information received.")
+            return
+
+        elif reply["type"] == "ATTACH_DENIED":
+            print("Attachment denied:", reply["data"].get("Reason"))
+            return
+
+        elif reply["type"] == "ATTACH_INFO":
+            ip_address = reply["data"].get("IP_Address")
+            tcp_port = reply["data"].get("TCP_Port")
+            file_name = reply["data"].get("File_Name")
+            incident_id = reply["data"].get("Incident_ID", incident_id)
+            peer_addr = (ip_address, tcp_port)
+            print(f"Requesting download of attachment from {ip_address}:{tcp_port}...")
+
+            # Download from the publisher over TCP
+            try:
+                with TCPConnection.connect(ip_address, tcp_port) as tcp:
+                    peer_rq = self.rq_gen.get_next() # get a new rq for the peer transfer
+                    payload = {
+                        "Subscriber_Name": self.name,
+                        "Incident_ID": incident_id,
+                        "File_Name": file_name,
+                    }
+                    tcp.send_message("GET_ATTACHMENT", peer_rq, payload) # send GET_ATTACHMENT request to publisher
+                    log_send(self.log, peer_addr, "GET_ATTACHMENT", peer_rq, payload, tcp=True)
+
+                    peer_reply = tcp.recv_message() # receive reply from publisher
+                    log_recv(self.log, peer_addr, peer_reply["type"], peer_reply["rq"], peer_reply["data"], tcp=True)
+
+                    if peer_reply["rq"] != peer_rq:
+                        print("Unexpected RQ from publisher.")
+                        return
+
+                    if peer_reply["type"] == "ATTACH_ERROR":
+                        print("Attachment request denied:", peer_reply["data"].get("Reason"))
+                        return
+
+                    if peer_reply["type"] != "ATTACH_DATA":
+                        print("Unexpected reply type:", peer_reply["type"])
+                        return
+
+                    # if all checks pass, reply is ATTACH_DATA, so handle it
+                    self.handle_attach_data(tcp, peer_reply, peer_addr)
+
+            except (OSError, ConnectionClosedError, MalformedMessageError, ValueError) as e:
+                self.log.error(f"Attachment download from {ip_address}:{tcp_port} failed: {e}")
+                print(f"Could not download attachment: {e}")
+                return
+
+        else:
+            print("Unexpected reply type:", reply["type"])
+            return
+
+
+
+    def handle_attach_data(self, tcp, reply: dict, peer_addr):
+        """Read file bytes after receiving ATTACH_DATA, verify SHA-256 checksum, reply ATTACH_OK / ATTACH_ERROR."""
+        rq_num = reply["rq"]
+        data = reply["data"]
+        incident_id = data.get("Incident_ID")
+        file_name = data.get("File_Name")
+        file_size = data.get("File_Size")
+        checksum = data.get("Checksum")
+
+        # function to send ATTACH_ERROR message to publisher
+        def send_attach_error(reason):
+            payload = {
+                "Incident_ID": incident_id,
+                "File_Name": file_name,
+                "Reason": reason,
+            }
+            tcp.send_message("ATTACH_ERROR", rq_num, payload)
+            log_send(self.log, peer_addr, "ATTACH_ERROR", rq_num, payload, tcp=True)
+            print(f"Attachment error: {reason}")
+        
+        # receive file content bytes from publisher
+        # recv_exact either returns exactly file_size bytes or raises ConnectionClosedError
+        try:
+            file_content = tcp.recv_exact(file_size) # receive exact file content from publisher
+        except ConnectionClosedError:
+            # connection already dead, usually cannot deliver ATTACH_ERROR
+            try:
+                send_attach_error("Incomplete_Transfer")
+            except (OSError, ConnectionClosedError):
+                print("Attachment error: Incomplete_Transfer")
+            return
+
+        # verify the checksum using SHA-256 hash
+        if hashlib.sha256(file_content).hexdigest() != checksum:
+            send_attach_error("Checksum_Mismatch")
+            return
+        
+        # check if file name is valid
+        safe_name = os.path.basename(file_name or "") # get plain file name only (no paths)
+        if not safe_name: # if no file name, send ATTACH_ERROR
+            send_attach_error("Invalid_Request")
+            return
+        
+        # save file content to downloads
+        os.makedirs("downloads", exist_ok=True) # create downloads directory if it doesn't exist
+        path = os.path.join("downloads", safe_name)
+        with open(path, "wb") as f: # mode "wb": write binary file
+            f.write(file_content) # write file content to downloads
+
+        # send ATTACH_OK message to publisher
+        ok_payload = {
+            "Incident_ID": incident_id,
+            "File_Name": safe_name,
+        }
+        tcp.send_message("ATTACH_OK", rq_num, ok_payload)
+        log_send(self.log, peer_addr, "ATTACH_OK", rq_num, ok_payload, tcp=True)
+        print(f"Downloaded attachment to {path}")
+
 
 
     def handle_registration_reply(self, msg: dict):
