@@ -3,6 +3,7 @@ import hashlib
 import io
 import os
 import socket
+import tempfile
 import threading
 import time
 import unittest
@@ -366,6 +367,27 @@ class TestDownloadAttachment(ServerTestCase):
         self.assertTrue(os.path.isfile(path), out.getvalue())
         with open(path, "rb") as f:
             self.assertEqual(f.read(), content)
+
+
+
+class TestPeerFileServerPort(unittest.TestCase):
+    """two publishers cannot listen on the same TCP port (SO_REUSEADDR allows this on Windows)."""
+
+    def test_second_server_on_same_port_fails(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(folder.name) # PeerFileServer creates shared_files/ in the current folder
+
+        port = free_tcp_port()
+        first = PeerFileServer(port)
+        first.start()
+        self.addCleanup(first.stop)
+
+        second = PeerFileServer(port)
+        self.addCleanup(second.stop)
+        with self.assertRaises(OSError):
+            second.start()
 
 
 if __name__ == "__main__":
