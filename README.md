@@ -18,6 +18,8 @@ Campus Emergency Notification and Response System (CENRS)
   - [ALERT_ACK](#alert_ack)
   - [UPDATE_ALERT / ALERT_UPDATE](#update_alert--alert_update)
   - [STATUS_REPORT](#status_report)
+  - [ATTACH_REQ / ATTACH_INFO](#attach_req--attach_info)
+  - [Peer attachment transfer](#peer-attachment-transfer)
 - [Logging](#logging)
   - [Log line format](#log-line-format)
   - [Logger or print?](#logger-or-print)
@@ -40,11 +42,14 @@ COEN-366-Project-Fall-2026/
 │   ├── publish.py            PUBLISH_ALERT
 │   ├── alerts.py             ALERT distribution and UPDATE_ALERT / ALERT_UPDATE
 │   ├── status_reports.py     STATUS_REPORT
+│   ├── attachments.py        ATTACH_REQ → ATTACH_INFO / ATTACH_DENIED (over UDP)
+│   ├── active_alerts.py      GET_ACTIVE_ALERTS over TCP
 │   ├── acks.py               ALERT_ACK handling
 │   ├── retransmission.py     CRITICAL / ALL_CLEAR retransmission timers
 │   └── server_state.py       users, incidents, status reports, delivery status; saved to and loaded from a JSON file
 ├── client/
 │   ├── client_app.py         CENRSClient: sends requests, receives replies on a background thread, saves its profile
+│   ├── peer_file_server.py   publisher TCP peer: shares attachments from shared_files/
 │   └── commands.py           the terminal menu
 ├── shared/                   code used by both server and client
 │   ├── protocol.py           message encoding and decoding
@@ -62,6 +67,8 @@ Created when the system runs (all in `.gitignore`):
 | `server_states/` | the server's saved state (users, incidents, status reports, delivery status, alert recipients) |
 | `profiles/` | each client's saved profile (name, role, subscriptions) |
 | `logs/` | log files for the server and each client |
+| `shared_files/` | files a PUBLISHER/BOTH client sends to peer subscribers (put attachments here before publishing) |
+| `downloads/` | files a subscriber saved after a successful peer download |
 
 Every message is a JSON object with the same three fields:
 ```json
@@ -91,7 +98,7 @@ python3 --version                                # check Python is installed (3.
 python3 -m server.emergency_server               # start the server
 python3 -m client.client_app 6001                # start a client
 python3 -m unittest -v                           # run the tests
-rm -rf server_states profiles logs               # reset everything
+rm -rf server_states profiles logs downloads shared_files   # reset everything
 ```
 
 #### Linux
@@ -101,7 +108,7 @@ python3 --version
 python3 -m server.emergency_server
 python3 -m client.client_app 6001
 python3 -m unittest -v
-rm -rf server_states profiles logs
+rm -rf server_states profiles logs downloads shared_files
 ```
 
 #### Windows (PowerShell)
@@ -111,7 +118,7 @@ py --version
 py -m server.emergency_server
 py -m client.client_app 6001
 py -m unittest -v
-Remove-Item -Recurse -Force server_states, profiles, logs
+Remove-Item -Recurse -Force server_states, profiles, logs, downloads, shared_files -ErrorAction SilentlyContinue
 ```
 If Windows Defender Firewall asks whether to allow Python on the network, allow it on private networks.
 
@@ -175,6 +182,7 @@ Otherwise the client restores a profile that the other server has never heard of
 | `8` | Close alert | incident ID, reason |
 | `9` | Status report | incident ID, status (`SAFE`/`NEED_HELP`/`LEFT_AREA`) |
 | `10` | Get active alerts | active incidents matching your subscriptions |
+| `11` | Download attachment | incident ID, file name (Role: SUBSCRIBER/BOTH) |
 | `q` | Quit | — |
 
 Locations: `HALL`, `EV`, `JMSB`, `LOYOLA`, `SGW`, `ALL`
@@ -194,11 +202,33 @@ python3 -m client.client_app 6002      # 1 → Bob, SUBSCRIBER, 0      then 3 �
 ```
 Each terminal shows the messages sent and received; the same lines are written to `logs/`.
 
+#### Example: Publish and Download an Attachment
+```bash
+# Put the file where the publisher will share it from (the repo root)
+mkdir -p shared_files
+echo "evacuation map" > shared_files/map.txt
+
+# Terminal 1: server
+python3 -m server.emergency_server
+
+# Terminal 2: publisher (needs a free TCP port, e.g. 7001)
+python3 -m client.client_app 6003
+# 1 --> CampusSecurity, PUBLISHER, 7001
+# 6 --> FIRE, HALL, WARNING, Fire alarm, Leave the building, map.txt
+
+# Terminal 3 — subscriber
+python3 -m client.client_app 6001
+# 1 --> Alice, SUBSCRIBER, 0
+# 3 --> HALL, FIRE
+# 11 --> INC001, map.txt          # after the alert arrives
+# file is saved under downloads/map.txt
+```
+
 ### Resetting everything
 Delete the generated folders to start from scratch
 (on Windows, use the PowerShell command in [Commands for your operating system](#commands-for-your-operating-system)):
 ```bash
-rm -rf server_states profiles logs
+rm -rf server_states profiles logs downloads shared_files
 ```
 Reset `server_states/` and `profiles/` **together**. If only the server is reset, clients still believe
 they are registered, and the server ignores their DE-REGISTER because it has no record of them.
@@ -302,6 +332,45 @@ Sent by the publisher that created the incident. Payload: `Incident_ID`, `Reason
 - The incident becomes CLOSED and its Version goes up by 1. The server replies `ALERT_CLOSED`, then sends `ALL_CLEAR` (`Incident_ID`, `Version`, `Message` = the `Reason`) to everyone who got the alert plus everyone subscribed to it now.
 - ALL_CLEAR always needs an `ALERT_ACK` and is retransmitted like a CRITICAL alert.
 - Denied with `ALERT_DENIED`: `Malformed_Request`, `Not_Registered`, `Unauthorized_Role`, `Unknown_Incident`, `Incident_Closed`, `Not_Incident_Publisher`.
+
+### ATTACH_REQ / ATTACH_INFO
+UDP attachment information coordination (2.9A). A SUBSCRIBER or BOTH client asks the Emergency Server where an attachment can be downloaded from. Payload: `Incident_ID`, `File_Name`.
+
+- The server does **not** store or forward file bytes. It only returns the publisher's current endpoint.
+- Menu option `11` sends this request, then opens a peer TCP connection if `ATTACH_INFO` arrives.
+
+| Reply | When |
+|-------|------|
+| `ATTACH_INFO {Incident_ID, Publisher_Name, IP_Address, TCP_Port, File_Name}` | incident is active, file name matches, publisher still registered with a TCP port |
+| `ATTACH_DENIED Malformed_Request` | a required field is missing, the wrong type, or empty |
+| `ATTACH_DENIED Not_Registered` | no client is registered at the sender's IP and UDP port |
+| `ATTACH_DENIED Unauthorized_Role` | the sender is registered as PUBLISHER |
+| `ATTACH_DENIED Unknown_Incident` | no incident with that Incident_ID |
+| `ATTACH_DENIED Incident_Closed` | the incident is already CLOSED |
+| `ATTACH_DENIED File_Mismatch` | attachment is `NONE` or the file name does not match the incident |
+| `ATTACH_DENIED Publisher_Unavailable` | the publisher is gone or has no TCP port |
+
+`ATTACH_DENIED` is permanent for that attempt (no automatic retry). The user can choose menu `11` again.
+
+### Peer Attachment Transfer
+Direct publisher to subscriber TCP transfer (2.9B), after receiving `ATTACH_INFO`.
+
+1. Subscriber connects to `IP_Address`:`TCP_Port` and sends `GET_ATTACHMENT` with `Subscriber_Name`, `Incident_ID`, `File_Name`.
+2. Publisher (`client/peer_file_server.py`) serves files from `shared_files/`, one thread per connection.
+3. On success the publisher sends `ATTACH_DATA` (`Incident_ID`, `File_Name`, `File_Size`, `Checksum`) then exactly `File_Size` raw bytes on the same connection.
+4. The subscriber reads with `recv_exact(File_Size)`, verifies the checksum, writes the file under `downloads/`, and replies `ATTACH_OK` or `ATTACH_ERROR`.
+
+**Checksum.** We decided to use **SHA-256** (hex digest in `Checksum`). TCP already detects many bit errors; SHA-256 is the application-level end-to-end check required by the spec for a critical context. CRC32 / MD5 / SHA-1 were considered, but SHA-256 is stronger for checksum integrity.
+
+**Retries.** After a successful `ATTACH_INFO`, the subscriber retries the **peer** transfer up to **3** times (0.5 s between attempts) on connection refused, peer `ATTACH_ERROR`, `Checksum_Mismatch`, or `Incomplete_Transfer`. After 3 attempts, download retry is given up.
+
+| Message | When |
+|---------|------|
+| `ATTACH_DATA` | publisher is sending the file header (bytes follow immediately) |
+| `ATTACH_OK {Incident_ID, File_Name}` | subscriber verified size and SHA-256 |
+| `ATTACH_ERROR {Incident_ID, File_Name, Reason}` | publisher or subscriber rejects the transfer |
+
+Common `ATTACH_ERROR` reasons: `File_Not_Found`, `Unknown_Incident_Or_File`, `File_Too_Large`, `Invalid_Request` (publisher); `Checksum_Mismatch`, `Incomplete_Transfer` (subscriber).
 
 ### Server errors
 If a handler crashes, the server logs the traceback and replies with that request's usual denial and the reason `Server_Error` (for example `STATUS_REJECTED Server_Error`), so the client is not left waiting. ALERT_ACK never gets a reply, so a crash there is only logged.
@@ -417,6 +486,8 @@ Run the tests **before every push / pull request**.
 | `tests/test_incidents.py` | Incident model, version and status changes, and unique Incident_IDs (unit tests, no server process) |
 | `tests/test_packet_loss.py` | simulated packet loss (`--drop-rate`): lost ACKs cause 3 copies then UNCONFIRMED, and the server keeps answering other clients meanwhile |
 | `tests/test_close_alert.py` | CLOSE_ALERT: ALL_CLEAR to old and new subscribers, retransmission and ACK, closing twice, wrong publisher, unknown incident |
+| `tests/test_attachments.py` | ATTACH_REQ --> ATTACH_INFO endpoint fields and denial reasons (unknown incident, file mismatch, role, publisher unavailable) |
+| `tests/test_download.py` | Peer download: happy path to `downloads/`, ATTACH_DENIED cases, connection refused / checksum mismatch / incomplete transfer / file-not-found retries (up to 3) |
 
 
 ### Adding a test
