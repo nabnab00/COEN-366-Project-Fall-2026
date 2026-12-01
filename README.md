@@ -9,6 +9,7 @@ Campus Emergency Notification and Response System (CENRS)
   - [Starting the server](#starting-the-server)
   - [Starting a client](#starting-a-client)
   - [Example session](#example-session)
+  - [Recovering after a restart](#recovering-after-a-restart)
   - [Resetting everything](#resetting-everything)
   - [Current limitations](#current-limitations)
 - [Protocol decisions](#protocol-decisions)
@@ -128,7 +129,7 @@ python3 -m server.emergency_server
 ```
 The server listens on UDP `127.0.0.1:5000` and on TCP at the same host and port number by default.
 It saves its state to `server_states/server_state.json`.
-On startup it restores the saved users and subscriptions, so a restarted server remembers everyone.
+On startup it restores the saved users, subscriptions, incidents, status reports, alert recipients and delivery status (see [Recovering after a restart](#recovering-after-a-restart)).
 
 Optional arguments (only needed for testing; the demo uses the defaults):
 
@@ -223,6 +224,22 @@ python3 -m client.client_app 6001
 # 11 --> INC001, map.txt          # after the alert arrives
 # file is saved under downloads/map.txt
 ```
+
+### Recovering after a restart
+**Server.** The server saves its state to `server_states/` after every change and loads it on startup. Kill it and start it again with the same state file, and it remembers:
+- registered users (name, role, IP, UDP and TCP ports) and their subscriptions
+- incidents, with their version, status (ACTIVE/CLOSED), publisher and attachment name, so `ATTACH_REQ` still works
+- status reports, and who received each incident (used for ALL_CLEAR)
+- delivery status: a delivery still `PENDING` when the server stopped is loaded as `UNCONFIRMED`, because the retransmission timers did not survive (see [ALERT_ACK](#alert_ack))
+
+Incident IDs continue from the highest saved one, so a restarted server never reuses an ID.
+
+**Client.** A client keeps its profile in `profiles/<udp_port>.json` (name, role, TCP port, subscriptions and, for publishers, which files it shares). To resume:
+1. Start the client again **on the same UDP port** (`python3 -m client.client_app 6001`). It prints `Restored <name> on UDP port 6001` and skips registration. The server already knows this name at this IP and port, so it accepts the client's requests straight away. Sending REGISTER again would be denied with `Name_Already_Exists`.
+2. A publisher's file server restarts on its TCP port and serves the same attachments as before.
+3. Choose menu option `10` (`GET_ACTIVE_ALERTS`) to catch up. Alerts sent while the client or the server was down are not resent over UDP, so this is how the client gets every incident that is still active and matches its subscriptions, at its latest version. Incidents fetched this way are remembered, so the same alert arriving later over UDP is not shown twice.
+
+Tested in `tests/test_recovery.py` and `tests/test_persistence.py`.
 
 ### Resetting everything
 Delete the generated folders to start from scratch
