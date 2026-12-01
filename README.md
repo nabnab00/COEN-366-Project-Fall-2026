@@ -493,6 +493,7 @@ Run the tests **before every push / pull request**.
 | `tests/test_registration.py` | REGISTER and DE-REGISTER, including denial reasons |
 | `tests/test_subscriptions.py` | SUBSCRIBE, UNSUBSCRIBE, and wildcard matching |
 | `tests/test_persistence.py` | recovery after a crash: users, incidents, status reports, alert recipients, delivery status, and concurrent clients |
+| `tests/test_recovery.py` | server restart (P3-06): attachment metadata still answers ATTACH_REQ, subscriptions and status reports survive, a client catches up with GET_ACTIVE_ALERTS, PENDING becomes UNCONFIRMED |
 | `tests/test_publish.py` | PUBLISH_ALERT: who may publish, every denial reason, unique IDs under concurrent publishes, and the reply over UDP |
 | `tests/test_alerts.py` | ALERT distribution: notification matching, roles, CRITICAL needs an ACK, and which clients receive it over UDP; retransmission and ALERT_ACK (accepted, ignored, duplicate) over UDP |
 | `tests/test_update_alert.py` | ALERT_UPDATE: owner update, matching subscribers, CRITICAL update ACK, and denial reasons over UDP |
