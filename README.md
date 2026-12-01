@@ -65,7 +65,7 @@ Created when the system runs (all in `.gitignore`):
 | Folder | Contents |
 |--------|----------|
 | `server_states/` | the server's saved state (users, incidents, status reports, delivery status, alert recipients) |
-| `profiles/` | each client's saved profile (name, role, subscriptions) |
+| `profiles/` | each client's saved profile (name, role, subscriptions, publisher attachment map) |
 | `logs/` | log files for the server and each client |
 | `shared_files/` | files a PUBLISHER/BOTH client sends to peer subscribers (put attachments here before publishing) |
 | `downloads/` | files a subscriber saved after a successful peer download |
@@ -356,7 +356,7 @@ UDP attachment information coordination (2.9A). A SUBSCRIBER or BOTH client asks
 Direct publisher to subscriber TCP transfer (2.9B), after receiving `ATTACH_INFO`.
 
 1. Subscriber connects to `IP_Address`:`TCP_Port` and sends `GET_ATTACHMENT` with `Subscriber_Name`, `Incident_ID`, `File_Name`.
-2. Publisher (`client/peer_file_server.py`) serves files from `shared_files/`, one thread per connection.
+2. Publisher (`client/peer_file_server.py`) serves files from `shared_files/`, one thread per connection. Which incidents it will serve is stored in the publisher's profile (`attachments`) so a restart re-authorizes the same files.
 3. On success the publisher sends `ATTACH_DATA` (`Incident_ID`, `File_Name`, `File_Size`, `Checksum`) then exactly `File_Size` raw bytes on the same connection.
 4. The subscriber reads with `recv_exact(File_Size)`, verifies the checksum, writes the file under `downloads/`, and replies `ATTACH_OK` or `ATTACH_ERROR`.
 

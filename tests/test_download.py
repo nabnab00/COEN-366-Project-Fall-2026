@@ -306,6 +306,67 @@ class TestDownloadAttachment(ServerTestCase):
         self.assertIn("attempt 3/3", text)
         self.assertIn("failed after 3 attempts", text)
 
+    def test_publisher_restart_restores_authorized_attachments(self):
+        """Test: profile restore rebuilds incident_files so downloads still work after publisher restart."""
+        content = b"still served after restart\n"
+        filename = "map.txt"
+        os.makedirs("shared_files", exist_ok=True)
+        with open(os.path.join("shared_files", filename), "wb") as f:
+            f.write(content)
+
+        tcp_port = free_tcp_port()
+        publisher = self.new_client()
+        self.assertEqual(
+            self.register(publisher, "CampusSecurity", "PUBLISHER", tcp_port=tcp_port)["type"],
+            "REGISTERED",
+        )
+        reply = self.request(
+            publisher,
+            "PUBLISH_ALERT",
+            10,
+            {
+                "Category": "FIRE",
+                "Location": "HALL",
+                "Severity": "WARNING",
+                "Title": "Fire alarm",
+                "Description": "Leave the building",
+                "Attachment": filename,
+            },
+        )
+        self.assertEqual(reply["type"], "ALERT_ACCEPTED")
+        incident_id = reply["data"]["Incident_ID"]
+
+        # Simulate a publisher client that saved attachments, then restarted its PeerFileServer
+        client = CENRSClient(server_port=SERVER[1], profile_path="publisher.json")
+        self.addCleanup(client.sock.close)
+        self.addCleanup(self._close_client_log, client)
+        client.name = "CampusSecurity"
+        client.role = "PUBLISHER"
+        client.tcp_port = tcp_port
+        client.authorized_attachments = {incident_id: filename}
+        client.save_profile()
+        client._start_peer_file_server()
+        self.addCleanup(lambda: client.peer_file_server and client.peer_file_server.stop())
+
+        # Restart peer server the same way profile restore does
+        client.peer_file_server.stop()
+        client.peer_file_server = None
+        client._start_peer_file_server()
+
+        with client.peer_file_server.lock:
+            self.assertEqual(
+                client.peer_file_server.incident_files.get(incident_id),
+                filename,
+            )
+
+        subscriber = self._make_subscriber()
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            subscriber.download_attachment(incident_id, filename)
+        path = os.path.join("downloads", filename)
+        self.assertTrue(os.path.isfile(path), out.getvalue())
+        with open(path, "rb") as f:
+            self.assertEqual(f.read(), content)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -39,6 +39,7 @@ class CENRSClient:
         self.lock = threading.Lock()      # guards subscriptions and pending lists
         self.attach_replies = {}          # rq_num -> ATTACH_INFO / ATTACH_DENIED message received from server
         self.attach_events = {}           # rq_num -> threading.Event (wakes download_attachment)
+        self.authorized_attachments = {}  # Incident_ID -> File_Name (survives publisher restart via profile)
         self.log.info(f"Client initialized. Listening on UDP port {self.local_udp_port}")
         self.seen_alerts = set()
 
@@ -185,8 +186,11 @@ class CENRSClient:
             print("Alert published successfully.")
             print("Incident ID:", data["Incident_ID"])
             attachment = payload.get("Attachment", "NONE")
-            if self.peer_file_server and attachment and attachment != "NONE":
-                self.peer_file_server.authorize_attachment(data["Incident_ID"], attachment)
+            if attachment and attachment != "NONE":
+                self.authorized_attachments[data["Incident_ID"]] = attachment
+                if self.peer_file_server:
+                    self.peer_file_server.authorize_attachment(data["Incident_ID"], attachment)
+                self.save_profile()
 
         elif msg_type == "ALERT_UPDATED":
             print("Alert updated successfully.")
@@ -196,8 +200,10 @@ class CENRSClient:
         elif msg_type == "ALERT_CLOSED":
             print("Alert closed successfully.")
             print("Incident ID:", data["Incident_ID"])
+            self.authorized_attachments.pop(data["Incident_ID"], None)
             if self.peer_file_server:
                 self.peer_file_server.revoke_attachment(data["Incident_ID"])
+            self.save_profile()
 
         elif msg_type == "STATUS_RECORDED":
             print("Status report recorded successfully.")
@@ -257,13 +263,9 @@ class CENRSClient:
                 return
         log_send(self.log, self.server_addr, "ATTACH_REQ", rq_num, payload) # log the request
 
-        if not event.wait(timeout=5):# Event.wait returns False on timeout (after waiting for 5 seconds)
-            with self.lock:
-                self.attach_events.pop(rq_num, None)
-                self.pending.pop(rq_num, None)
-                self.attach_replies.pop(rq_num, None)
-            print("No attachment information received (timeout).")
-            return
+        # Event.wait returns False on timeout (after waiting for 5 seconds)
+        # wait may time out even if a late reply arrived in the same instant, so always check replies
+        timed_out = not event.wait(timeout=5)
 
         # step 2: receive and check attachment information from server
 
@@ -273,66 +275,71 @@ class CENRSClient:
             self.pending.pop(rq_num, None)
 
         if reply is None:
-            print("No attachment information received.")
+            if timed_out:
+                print("No attachment information received (timeout).")
+            else:
+                print("No attachment information received.")
             return
 
         elif reply["type"] == "ATTACH_DENIED":
             print("Attachment denied:", reply["data"].get("Reason"))
             return
 
-        elif reply["type"] == "ATTACH_INFO":
-            ip_address = reply["data"].get("IP_Address")
-            tcp_port = reply["data"].get("TCP_Port")
-            file_name = reply["data"].get("File_Name")
-            incident_id = reply["data"].get("Incident_ID", incident_id)
-            peer_addr = (ip_address, tcp_port)
-
-            # step 3: if attachment information is valid, retry peer download up to 3 times
-
-            for attempt in range(1, 4):
-                print(f"Requesting download of attachment from {ip_address}:{tcp_port} (attempt {attempt}/3)...")
-                try:
-                    # connect to peer publisher directly via TCP
-                    with TCPConnection.connect(ip_address, tcp_port) as tcp:
-                        peer_rq = self.rq_gen.get_next() # get a new rq for the peer transfer
-                        payload = {
-                            "Subscriber_Name": self.name,
-                            "Incident_ID": incident_id,
-                            "File_Name": file_name,
-                        }
-                        tcp.send_message("GET_ATTACHMENT", peer_rq, payload) # send GET_ATTACHMENT request to publisher
-                        log_send(self.log, peer_addr, "GET_ATTACHMENT", peer_rq, payload, tcp=True)
-
-                        peer_reply = tcp.recv_message() # receive reply from publisher
-                        log_recv(self.log, peer_addr, peer_reply["type"], peer_reply["rq"], peer_reply["data"], tcp=True)
-
-                        if peer_reply["rq"] != peer_rq:
-                            print("Unexpected RQ from publisher.")
-                        elif peer_reply["type"] == "ATTACH_ERROR":
-                            print("Attachment request denied:", peer_reply["data"].get("Reason"))
-                        elif peer_reply["type"] != "ATTACH_DATA":
-                            print("Unexpected reply type:", peer_reply["type"])
-                        # if all checks pass, reply is ATTACH_DATA, so handle it
-                        elif self.handle_attach_data(tcp, peer_reply, peer_addr):
-                            return  # success
-
-                except (OSError, ConnectionClosedError, MalformedMessageError, ValueError) as e:
-                    self.log.error(
-                        f"Attachment download from {ip_address}:{tcp_port} "
-                        f"attempt {attempt}/3 failed: {e}"
-                    )
-                    print(f"Could not download attachment: {e}")
-
-                if attempt < 3:
-                    print("Retrying...")
-                    time.sleep(0.5)
-
-            print("Attachment download failed after 3 attempts.")
-            return
-
-        else:
+        elif reply["type"] != "ATTACH_INFO":
             print("Unexpected reply type:", reply["type"])
             return
+
+        ip_address = reply["data"].get("IP_Address")
+        tcp_port = reply["data"].get("TCP_Port")
+        file_name = reply["data"].get("File_Name")
+        incident_id = reply["data"].get("Incident_ID", incident_id)
+        peer_addr = (ip_address, tcp_port)
+
+        if not ip_address or not isinstance(tcp_port, int) or isinstance(tcp_port, bool) or tcp_port <= 0:
+            print("ATTACH_INFO is missing a valid publisher endpoint.")
+            return
+
+        # step 3: retry peer download attachment up to 3 times
+
+        for attempt in range(1, 4):
+            print(f"Requesting download of attachment from {ip_address}:{tcp_port} (attempt {attempt}/3)...")
+            try:
+                with TCPConnection.connect(ip_address, tcp_port) as tcp:
+                    peer_rq = self.rq_gen.get_next()
+                    payload = {
+                        "Subscriber_Name": self.name,
+                        "Incident_ID": incident_id,
+                        "File_Name": file_name,
+                    }
+                    tcp.send_message("GET_ATTACHMENT", peer_rq, payload)
+                    log_send(self.log, peer_addr, "GET_ATTACHMENT", peer_rq, payload, tcp=True)
+
+                    peer_reply = tcp.recv_message() # receive reply from publisher
+                    log_recv(self.log, peer_addr, peer_reply["type"], peer_reply["rq"], peer_reply["data"], tcp=True)
+
+                    if peer_reply["rq"] != peer_rq:
+                        print("Unexpected RQ from publisher.")
+                    elif peer_reply["type"] == "ATTACH_ERROR":
+                        print("Attachment request denied:", peer_reply["data"].get("Reason"))
+                    elif peer_reply["type"] != "ATTACH_DATA":
+                        print("Unexpected reply type:", peer_reply["type"])
+                    # if all checks pass, reply is ATTACH_DATA, so handle it
+                    elif self.handle_attach_data(tcp, peer_reply, peer_addr):
+                        return  # success
+
+            except (OSError, ConnectionClosedError, MalformedMessageError, ValueError, TypeError) as e:
+                self.log.error(
+                    f"Attachment download from {ip_address}:{tcp_port} "
+                    f"attempt {attempt}/3 failed: {e}"
+                )
+                print(f"Could not download attachment: {e}")
+
+            if attempt < 3:
+                print("Retrying...")
+                time.sleep(0.5)
+
+        print("Attachment download failed after 3 attempts.")
+        return
 
 
 
@@ -428,8 +435,9 @@ class CENRSClient:
                 self.name = payload["Name"]
                 self.role = payload["Role"]
                 self.tcp_port = payload.get("TCP_Port", 0) or 0
-                self._start_peer_file_server()
                 self.subscriptions.clear()
+                self.authorized_attachments.clear()
+                self._start_peer_file_server()
                 self.save_profile()
                 print(f"Registered successfully as {self.name} ({self.role})")
                 print("Locations:", msg["data"].get("Location_List", []))
@@ -446,6 +454,7 @@ class CENRSClient:
                 self.tcp_port = 0
                 self.subscriptions.clear()
                 self.seen_alerts.clear()
+                self.authorized_attachments.clear()
 
                 if self.peer_file_server:
                     self.peer_file_server.stop()
@@ -459,6 +468,8 @@ class CENRSClient:
 
             elif msg_type == "DEREGISTER-DENIED":
                 print("De-registration denied:", msg["data"].get("Reason"))
+
+
 
     def handle_subscription_reply(self, msg: dict):
         """Updates the local subscription list once the server answers SUBSCRIBED/UNSUBSCRIBED."""
@@ -642,6 +653,10 @@ class CENRSClient:
             self.peer_file_server = None
         self.peer_file_server = PeerFileServer(self.tcp_port)
         self.peer_file_server.start()
+        # after a restart, incident_files is empty, so restore them from profile
+        for incident_id, filename in self.authorized_attachments.items():
+            self.peer_file_server.authorize_attachment(incident_id, filename)
+      
       
       
     def get_active_alerts(self):
@@ -712,6 +727,7 @@ class CENRSClient:
                 "udp_port": self.local_udp_port,
                 "tcp_port": self.tcp_port,
                 "subscriptions": list(self.subscriptions),
+                "attachments": self.authorized_attachments,
             }, f)
 
     # Helper function to delete the client profile locally
@@ -757,26 +773,19 @@ if __name__ == "__main__":
         client.subscriptions = {
             tuple(pair) for pair in profile.get("subscriptions", [])
         }
+        # Incident_ID -> File_Name so PeerFileServer can serve files again after restart
+        raw_attachments = profile.get("attachments", {})
+        if isinstance(raw_attachments, dict):
+            client.authorized_attachments = {
+                str(incident_id): str(filename)
+                for incident_id, filename in raw_attachments.items()
+                if incident_id and filename and filename != "NONE"
+            }
         client._start_peer_file_server()
         print(f"Restored {client.name} on UDP port {client.local_udp_port}")
 
     client.start()
     
     time.sleep(0.5)
-    
-    """
-    # For testing purposes
-    client.name = "Alice"
-
-    # Test Registration - This should be done by the user through the menu
-    client.send_message("REGISTER", {
-        "Name": client.name,
-        "Role": Role.SUBSCRIBER.value,
-        "IP": "127.0.0.1",
-        "UDP_Port": client.local_udp_port,
-        "TCP_Port": 0
-    })
-
-    """
 
     run_menu_commands(client)

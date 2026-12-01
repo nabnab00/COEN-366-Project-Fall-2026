@@ -68,7 +68,7 @@ def run_menu_commands(client):
         elif choice == "11":
             incident_id = input("Incident ID: ")
             file_name = input("File Name: ")
-            client.download_attachment(incident_id.strip(), file_name.strip())
+            client.download_attachment(incident_id.strip().upper(), file_name.strip())
         elif choice == "q":
             break
         else:
