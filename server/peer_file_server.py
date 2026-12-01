@@ -9,9 +9,9 @@ from shared.tcp import TCPConnection, ConnectionClosedError, MAX_FILE_SIZE
 
 class PeerFileServer:
 
-    def __init__(self, tcp_port):
+    def __init__(self, tcp_port, folder="shared_files"):
         self.tcp_port = tcp_port
-        self.folder = Path("shared_files")
+        self.folder = Path(folder)
         self.folder.mkdir(exist_ok=True)
 
         self.sock = None
@@ -51,6 +51,8 @@ class PeerFileServer:
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.sock.bind(("0.0.0.0", self.tcp_port))
         self.sock.listen()
+        # port 0 lets the OS pick a free port (useful for tests)
+        self.tcp_port = self.sock.getsockname()[1]
 
         print(f"File server listening on TCP port {self.tcp_port}")
 

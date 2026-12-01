@@ -8,7 +8,7 @@ from shared.constants import RQGenerator, Role
 from shared.logger import get_logger, log_recv, log_send
 from shared.tcp import TCPConnection, ConnectionClosedError
 from client.commands import run_menu_commands
-from client.peer_file_server import PeerFileServer
+from server.peer_file_server import PeerFileServer
 
 PROFILE_DIR = "profiles/" # where each client saves its profile, and loads it on restart
 
