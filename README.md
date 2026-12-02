@@ -82,6 +82,7 @@ A reply carries the same `rq` as the request it answers.
 ## Running the system
 
 Run every command from the repository root, one terminal per process.
+For the full demo (packet loss, restart, attachments, unavailable publisher), follow [DEMO.md](DEMO.md).
 
 ### Requirements
 - Python 3.10 or later
@@ -526,6 +527,7 @@ Run the tests **before every push / pull request**.
 | `tests/test_close_alert.py` | CLOSE_ALERT: ALL_CLEAR to old and new subscribers, retransmission and ACK, closing twice, wrong publisher, unknown incident |
 | `tests/test_attachments.py` | ATTACH_REQ --> ATTACH_INFO endpoint fields and denial reasons (unknown incident, file mismatch, role, publisher unavailable) |
 | `tests/test_peer_file_server.py` | Publisher peer file server on its own: ATTACH_DATA header and exact bytes, ATTACH_ERROR reasons (unknown incident or file, file not found, revoked attachment, path traversal, wrong message type), several subscribers at once |
+| `tests/test_demo_scenarios.py` | the demo scenarios from [DEMO.md](DEMO.md) with real clients: CRITICAL alert with packet loss, update / status / close, two subscribers downloading at once, publisher offline or de-registered, server restart then GET_ACTIVE_ALERTS |
 | `tests/test_download.py` | Peer download: happy path to `downloads/`, ATTACH_DENIED cases, connection refused / checksum mismatch / incomplete transfer / file-not-found retries (up to 3) |
 
 
