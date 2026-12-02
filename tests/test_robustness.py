@@ -125,3 +125,37 @@ class TestClientDuplicateAlert(unittest.TestCase):
         self.assertEqual([ack["type"] for ack in acks], ["ALERT_ACK", "ALERT_ACK"])
         self.assertEqual(acks[0]["data"], {"Incident_ID": "INC001", "Version": 2, "Name": "Alice"})
         self.assertEqual(output.getvalue().count("ALL CLEAR"), 1)
+
+    def test_duplicate_alert_is_acked_but_shown_once(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.addCleanup(os.chdir, os.getcwd())
+
+        # the client writes logs/ in the current folder
+        os.chdir(folder.name)
+
+        # stands in for the server, collects ACKs
+        server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM) 
+        server.bind(("127.0.0.1", 0))
+        server.settimeout(1)
+        self.addCleanup(server.close)
+
+        alert = {"type": "ALERT", "rq": 10, "data": {
+            "Incident_ID": "INC102", "Version": 1, "Category": "FIRE", "Location": "HALL",
+            "Severity": "CRITICAL", "Title": "Fire_Alarm", "Description": "Evacuate", "Attachment": "NONE",
+        }}
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()): # keep the client's console log quiet
+            client = CENRSClient(server_port=server.getsockname()[1])
+            self.addCleanup(client.sock.close)
+            self.addCleanup(self.close_log, client)
+            client.name = "Alice"
+            # first copy
+            client.handle_incoming_message(alert)
+            # retransmitted copy
+            client.handle_incoming_message(alert)
+
+        acks = [ProtocolMessage.decode(server.recvfrom(4096)[0]) for _ in range(2)]
+        self.assertEqual([ack["type"] for ack in acks], ["ALERT_ACK", "ALERT_ACK"])
+        self.assertEqual(acks[0]["data"], {"Incident_ID": "INC102", "Version": 1, "Name": "Alice"})
+        self.assertEqual(output.getvalue().count("EMERGENCY ALERT"), 1)
