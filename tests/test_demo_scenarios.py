@@ -288,12 +288,15 @@ class TestAttachments(DemoTestCase):
 
     def test_incomplete_file(self):
         """The publisher runs with --simulate-file-error incomplete."""
-        self.publish_with_map("incomplete")
+        publisher = self.publish_with_map("incomplete")
         alice = self.c1()
 
         alice.download_attachment("INC001", "map.txt")
 
         self.assertIn("Attachment error: Incomplete_Transfer", self.output.getvalue())
+        # the subscriber's ATTACH_ERROR reaches the publisher on the same connection, once per attempt
+        self.wait_until(lambda: self.log(publisher).count("Subscriber reported error: Incomplete_Transfer") == 3,
+                        "the publisher did not receive every ATTACH_ERROR")
         self.assertIn("Attachment download failed after 3 attempts.", self.output.getvalue())
         self.assertFalse(os.path.exists("downloads/map.txt"))
 

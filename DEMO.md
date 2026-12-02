@@ -155,7 +155,7 @@ First we delete the copy downloaded in scenario 6, so we can show that a failed 
 We point out that P1 restores its profile (`Restored CampusSecurity`) and logs `SIMULATED corrupt file: changed the first byte of map.txt after computing its checksum`.
 C1's SHA-256 doesn't match, so it replies `ATTACH_ERROR Checksum_Mismatch`, retries up to 3 times, then gives up: `downloads/map.txt` doesn't exist. P1 logs `Subscriber reported error: Checksum_Mismatch`.
 
-**Incomplete file**: we do the same with `--simulate-file-error incomplete`. P1 sends half of `File_Size` bytes and closes the connection, so C1 replies `ATTACH_ERROR Incomplete_Transfer` and retries.
+**Incomplete file**: we do the same with `--simulate-file-error incomplete`. P1 sends half of `File_Size` bytes and closes the connection, so C1 replies `ATTACH_ERROR Incomplete_Transfer` and retries. P1 logs `Subscriber reported error: Incomplete_Transfer`.
 
 **Unavailable publisher**
 1. **T2**: we type `q`. P1 stays registered, but nothing listens on TCP port 7001 any more.

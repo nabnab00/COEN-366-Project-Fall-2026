@@ -273,4 +273,7 @@ if __name__ == "__main__":
         parser.error("drop-rate must be between 0 and 1")
 
     server = EmergencyServer(port=args.port, state_file=args.state_file, ack_timeout=args.ack_timeout, drop_rate=args.drop_rate, tcp_port=args.tcp_port)
-    server.listen()
+    try:
+        server.listen()
+    except KeyboardInterrupt:
+        server.log.info("Server stopped (Ctrl+C)")

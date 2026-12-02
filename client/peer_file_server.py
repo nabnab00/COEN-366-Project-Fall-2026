@@ -163,13 +163,14 @@ class PeerFileServer:
                 if self.file_error == "corrupt" and content:
                     content = bytes([content[0] ^ 0xFF]) + content[1:]
                     self.log.warning(f"SIMULATED corrupt file: changed the first byte of {filename} after computing its checksum")
-                elif self.file_error == "incomplete":
+
+                if self.file_error == "incomplete":
                     self.log.warning(f"SIMULATED incomplete transfer: sending {len(content) // 2} of {len(content)} bytes of {filename}, then closing")
                     tcp.send_bytes(content[:len(content) // 2])
-                    return  # leaving the with block closes the connection early
-
-                tcp.send_bytes(content)
-                self.log.info(f"Sent file: {filename}")
+                    conn.shutdown(socket.SHUT_WR)  # no more bytes will come, but we can still read the subscriber's ATTACH_ERROR
+                else:
+                    tcp.send_bytes(content)
+                    self.log.info(f"Sent file: {filename}")
 
                 # Read the subscriber's confirmation
                 reply = tcp.recv_message()
