@@ -21,6 +21,7 @@ Campus Emergency Notification and Response System (CENRS)
   - [STATUS_REPORT](#status_report)
   - [ATTACH_REQ / ATTACH_INFO](#attach_req--attach_info)
   - [Peer attachment transfer](#peer-attachment-transfer)
+  - [Error handling (§4)](#error-handling-4)
 - [Logging](#logging)
   - [Log line format](#log-line-format)
   - [Logger or print?](#logger-or-print)
@@ -392,6 +393,25 @@ Common `ATTACH_ERROR` reasons: `File_Not_Found`, `Unknown_Incident_Or_File`, `Fi
 ### Server errors
 If a handler crashes, the server logs the traceback and replies with that request's usual denial and the reason `Server_Error` (for example `STATUS_REJECTED Server_Error`), so the client is not left waiting. ALERT_ACK never gets a reply, so a crash there is only logged.
 
+### Error handling (§4)
+The spec's 13 abnormal cases (§4, "Assumptions/Error/Exception Handling"). Every server reply is logged by `send_response` as a `SEND` line, so each denial below also appears in `logs/server.log`.
+
+| # | Case | What happens | Log line | Test |
+|---|------|--------------|----------|------|
+| 1 | Non-registered client sends SUBSCRIBE or STATUS_REPORT | `SUBSCRIPTION-DENIED Not_Registered` / `STATUS_REJECTED Not_Registered` | `SEND` line; `STATUS_REPORT rejected` warning | `test_subscriptions`, `test_status_reports` |
+| 2 | SUBSCRIBER tries to publish | `ALERT_DENIED Unauthorized_Role`, no ALERT sent | `SEND` line | `test_publish`, `test_alerts` |
+| 3 | UPDATE_ALERT for an unknown or closed incident | `ALERT_DENIED Unknown_Incident` / `Incident_Closed` | `UPDATE_ALERT rejected` warning | `test_update_alert` |
+| 4 | Another publisher updates or closes an incident | `ALERT_DENIED Not_Incident_Publisher` | `UPDATE_ALERT rejected` / `CLOSE_ALERT denied` warning | `test_update_alert`, `test_close_alert` |
+| 5 | Duplicate ALERT_ACK | ignored (ACKs never get a reply) | `is a duplicate ACK. Ignoring...` | `test_alerts`, `test_acks` |
+| 6 | Client receives the same ALERT or ALL_CLEAR twice | sends ALERT_ACK again (if one is needed) but does not show it again; detected by (Incident_ID, Version) | client: `Duplicate ... not shown again.` | `test_robustness` |
+| 7 | Attachment transfer stops before File_Size bytes | subscriber's `recv_exact` fails: it sends `ATTACH_ERROR Incomplete_Transfer` (if the connection still allows it), saves nothing and retries the download, up to 3 attempts | subscriber: `SEND ... ATTACH_ERROR`; publisher: `Subscriber reported error: Incomplete_Transfer` warning if it arrives, otherwise `File transfer error` | `test_download` (`test_incomplete_transfer_retries`) |
+| 8 | Received file has the wrong checksum | subscriber sends `ATTACH_ERROR Checksum_Mismatch`, saves nothing and retries, up to 3 attempts | subscriber: `SEND ... ATTACH_ERROR`; publisher: `Subscriber reported error: Checksum_Mismatch` warning | `test_download` (`test_checksum_mismatch_retries`) |
+| 9 | Attachment does not exist, is not for that incident, or is no longer available | server: `ATTACH_DENIED Unknown_Incident` / `File_Mismatch` / `Incident_Closed`; publisher: `ATTACH_ERROR File_Not_Found` / `Unknown_Incident_Or_File` (also after the incident closes), and the subscriber retries up to 3 attempts | server: `ATTACH_REQ rejected` warning; publisher: `SEND ... ATTACH_ERROR`; subscriber: `RECV ... ATTACH_ERROR` | `test_attachments`, `test_peer_file_server`, `test_download` |
+| 10 | Status report for a nonexistent or closed incident | `STATUS_REJECTED Unknown_Incident` / `Incident_Closed` | `STATUS_REPORT rejected` warning | `test_status_reports` |
+| 11 | Duplicate registration, or re-registration after a server restart | `REGISTER-DENIED Name_Already_Exists`; the server keeps users across a restart, so a restarted client resumes from its saved profile instead of registering again (see [Recovering after a restart](#recovering-after-a-restart)) | `SEND` line | `test_registration`, `test_persistence`, `test_recovery` |
+| 12 | Server gives a publisher endpoint but the TCP connection fails | subscriber retries the connection, up to 3 attempts 0.5 s apart, then gives up. If the publisher has de-registered, the server answers `ATTACH_DENIED Publisher_Unavailable` instead of an endpoint | subscriber: `Attachment download from ... attempt n/3 failed` error | `test_download` (`test_connection_refused_retries`), `test_attachments` (`test_unavailable_publisher_rejected`) |
+| 13 | Malformed or incomplete message | bad JSON, bad UTF-8 or a missing `type`/`rq`/`data`: no reply (there is no RQ# to answer), datagram dropped; a missing or wrong field: that request's denial with `Malformed_Request` | `Error: ...` warning | `test_robustness`, each handler's tests, `test_tcp`, `test_peer_file_server` (wrong message type, path traversal) |
+
 ## Logging
 
 The spec requires that the marker can see every message sent and received, plus progress and failures.
@@ -498,7 +518,7 @@ Run the tests **before every push / pull request**.
 | `tests/test_alerts.py` | ALERT distribution: notification matching, roles, CRITICAL needs an ACK, and which clients receive it over UDP; retransmission and ALERT_ACK (accepted, ignored, duplicate) over UDP |
 | `tests/test_update_alert.py` | ALERT_UPDATE: owner update, matching subscribers, CRITICAL update ACK, and denial reasons over UDP |
 | `tests/test_status_reports.py` | STATUS_REPORT: accepted report plus denial reasons (role, unknown incident, invalid status, endpoint mismatch, malformed) over UDP |
-| `tests/test_robustness.py` | unknown message types are logged without stopping the server; a restarted client restores its saved profile; a crashed handler replies `Server_Error` |
+| `tests/test_robustness.py` | unknown message types are logged without stopping the server; a restarted client restores its saved profile; a crashed handler replies `Server_Error`; malformed datagrams get no reply; a client shows a duplicate ALERT or ALL_CLEAR once but ACKs both |
 | `tests/test_retransmission.py` | RetransmissionManager: retry timing, same RQ#, giving up after 3 attempts, many timers on one thread (unit tests, no server process) |
 | `tests/test_acks.py` | ALERT_ACK handling and delivery status: in-time and late ACKs, wrong late ACKs, older versions not overwriting newer ones (unit tests, no server process) |
 | `tests/test_incidents.py` | Incident model, version and status changes, and unique Incident_IDs (unit tests, no server process) |

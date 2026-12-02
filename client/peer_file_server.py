@@ -1,3 +1,4 @@
+import logging
 import os
 import socket
 import threading
@@ -6,12 +7,15 @@ from pathlib import Path
 
 from shared.protocol import MalformedMessageError
 from shared.tcp import TCPConnection, ConnectionClosedError, MAX_FILE_SIZE
+from shared.logger import log_recv, log_send
 
 
 class PeerFileServer:
 
-    def __init__(self, tcp_port, folder="shared_files"):
+    def __init__(self, tcp_port, folder="shared_files", log=None):
         self.tcp_port = tcp_port
+        # the client passes its own logger, so transfers appear in logs/client_<port>.log
+        self.log = log or logging.getLogger("peer_file_server")
         self.folder = Path(folder)
         self.folder.mkdir(exist_ok=True)
 
@@ -33,7 +37,7 @@ class PeerFileServer:
 
             threading.Thread(
                 target=self.handle_client,
-                args=(conn,),
+                args=(conn, addr),
                 daemon=True
             ).start()
 
@@ -59,26 +63,29 @@ class PeerFileServer:
         # port 0 lets the OS pick a free port (useful for tests)
         self.tcp_port = self.sock.getsockname()[1]
 
-        print(f"File server listening on TCP port {self.tcp_port}")
+        self.log.info(f"File server listening on TCP port {self.tcp_port}")
 
         threading.Thread(
             target=self.accept_clients,
             daemon=True
         ).start()
 
-    def send_error(self, tcp, rq, incident_id, filename, reason):
-        tcp.send_message("ATTACH_ERROR", rq, {
+    def send_error(self, tcp, addr, rq, incident_id, filename, reason):
+        payload = {
             "Incident_ID": incident_id,
             "File_Name": filename,
             "Reason": reason
-        })
+        }
+        tcp.send_message("ATTACH_ERROR", rq, payload)
+        log_send(self.log, addr, "ATTACH_ERROR", rq, payload, tcp=True)
 
-    def handle_client(self, conn):
+    def handle_client(self, conn, addr):
         """Receive a file request and send the attachment."""
 
         with TCPConnection(conn) as tcp:
             try:
                 msg = tcp.recv_message()
+                log_recv(self.log, addr, msg["type"], msg["rq"], msg["data"], tcp=True)
 
                 rq = msg["rq"]
                 data = msg["data"]
@@ -88,7 +95,7 @@ class PeerFileServer:
 
                 if msg["type"] != "GET_ATTACHMENT":
                     self.send_error(
-                        tcp, rq, incident_id, filename,
+                        tcp, addr, rq, incident_id, filename,
                         "Invalid_Request"
                     )
                     return
@@ -103,7 +110,7 @@ class PeerFileServer:
                     or "\\" in filename
                 ):
                     self.send_error(
-                        tcp, rq, incident_id, filename,
+                        tcp, addr, rq, incident_id, filename,
                         "Invalid_Request"
                     )
                     return
@@ -113,7 +120,7 @@ class PeerFileServer:
                     authorized = self.incident_files.get(incident_id) == filename
                 if not authorized:
                     self.send_error(
-                        tcp, rq, incident_id, filename,
+                        tcp, addr, rq, incident_id, filename,
                         "Unknown_Incident_Or_File"
                     )
                     return
@@ -122,7 +129,7 @@ class PeerFileServer:
 
                 if not path.is_file():
                     self.send_error(
-                        tcp, rq, incident_id, filename,
+                        tcp, addr, rq, incident_id, filename,
                         "File_Not_Found"
                     )
                     return
@@ -132,7 +139,7 @@ class PeerFileServer:
 
                 if len(content) > MAX_FILE_SIZE:
                     self.send_error(
-                        tcp, rq, incident_id, filename,
+                        tcp, addr, rq, incident_id, filename,
                         "File_Too_Large"
                     )
                     return
@@ -140,38 +147,38 @@ class PeerFileServer:
                 checksum = hashlib.sha256(content).hexdigest()
 
                 # Header first, followed by binary file contents
-                tcp.send_message("ATTACH_DATA", rq, {
+                header = {
                     "Incident_ID": incident_id,
                     "File_Name": filename,
                     "File_Size": len(content),
                     "Checksum": checksum
-                })
+                }
+                tcp.send_message("ATTACH_DATA", rq, header)
+                log_send(self.log, addr, "ATTACH_DATA", rq, header, tcp=True)
 
                 tcp.send_bytes(content)
-                print(f"Sent file: {filename}")
+                self.log.info(f"Sent file: {filename}")
 
                 # Read the subscriber's confirmation
                 reply = tcp.recv_message()
+                log_recv(self.log, addr, reply["type"], reply["rq"], reply["data"], tcp=True)
 
                 if (
                     reply["rq"] != rq
                     or reply["data"].get("Incident_ID") != incident_id
                     or reply["data"].get("File_Name") != filename
                 ):
-                    print("Invalid attachment confirmation.")
+                    self.log.warning(f"[TCP {addr}] Invalid attachment confirmation.")
                     return
 
                 if reply["type"] == "ATTACH_OK":
-                    print(f"Subscriber confirmed: {filename}")
+                    self.log.info(f"Subscriber confirmed: {filename}")
 
                 elif reply["type"] == "ATTACH_ERROR":
-                    print(
-                        "Subscriber reported error:",
-                        reply["data"].get("Reason")
-                    )
+                    self.log.warning(f"Subscriber reported error: {reply['data'].get('Reason')}")
 
             except (OSError, ValueError, ConnectionError, ConnectionClosedError, MalformedMessageError) as e:
-                print("File transfer error:", e)
+                self.log.error(f"[TCP {addr}] File transfer error: {e}")
 
     def stop(self):
         """Stop accepting connections."""
