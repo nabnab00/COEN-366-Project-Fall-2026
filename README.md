@@ -18,6 +18,7 @@ Campus Emergency Notification and Response System (CENRS)
   - [ALERT_ACK](#alert_ack)
   - [UPDATE_ALERT / ALERT_UPDATE](#update_alert--alert_update)
   - [STATUS_REPORT](#status_report)
+  - [Error handling (§4)](#error-handling-4)
 - [Logging](#logging)
   - [Log line format](#log-line-format)
   - [Logger or print?](#logger-or-print)
@@ -306,6 +307,25 @@ Sent by the publisher that created the incident. Payload: `Incident_ID`, `Reason
 ### Server errors
 If a handler crashes, the server logs the traceback and replies with that request's usual denial and the reason `Server_Error` (for example `STATUS_REJECTED Server_Error`), so the client is not left waiting. ALERT_ACK never gets a reply, so a crash there is only logged.
 
+### Error handling (§4)
+The spec's 13 abnormal cases (§4, "Assumptions/Error/Exception Handling"). Every server reply is logged by `send_response` as a `SEND` line, so each denial below also appears in `logs/server.log`.
+
+| # | Case | What happens | Log line | Test |
+|---|------|--------------|----------|------|
+| 1 | Non-registered client sends SUBSCRIBE or STATUS_REPORT | `SUBSCRIPTION-DENIED Not_Registered` / `STATUS_REJECTED Not_Registered` | `SEND` line; `STATUS_REPORT rejected` warning | `test_subscriptions`, `test_status_reports` |
+| 2 | SUBSCRIBER tries to publish | `ALERT_DENIED Unauthorized_Role`, no ALERT sent | `SEND` line | `test_publish`, `test_alerts` |
+| 3 | UPDATE_ALERT for an unknown or closed incident | `ALERT_DENIED Unknown_Incident` / `Incident_Closed` | `UPDATE_ALERT rejected` warning | `test_update_alert` |
+| 4 | Another publisher updates or closes an incident | `ALERT_DENIED Not_Incident_Publisher` | `UPDATE_ALERT rejected` / `CLOSE_ALERT denied` warning | `test_update_alert`, `test_close_alert` |
+| 5 | Duplicate ALERT_ACK | ignored (ACKs never get a reply) | `is a duplicate ACK. Ignoring...` | `test_alerts`, `test_acks` |
+| 6 | Client receives the same ALERT or ALL_CLEAR twice | sends ALERT_ACK again (if one is needed) but does not show it again; detected by (Incident_ID, Version) | client: `Duplicate ... not shown again.` | `test_robustness` |
+| 7 | Attachment transfer stops before File_Size bytes | *pending PR #18* | | |
+| 8 | Received file has the wrong checksum | *pending PR #18* | | |
+| 9 | Attachment does not exist, is not for that incident, or is no longer available | publisher: `ATTACH_ERROR File_Not_Found` / `Unknown_Incident_Or_File`; server side *pending PR #16* | | *pending PR #18* |
+| 10 | Status report for a nonexistent or closed incident | `STATUS_REJECTED Unknown_Incident` / `Incident_Closed` | `STATUS_REPORT rejected` warning | `test_status_reports` |
+| 11 | Duplicate registration, or re-registration after a server restart | `REGISTER-DENIED Name_Already_Exists`; the server keeps users across a restart, so a restarted client resumes from its saved profile instead of registering again | `SEND` line | `test_registration`, `test_persistence` |
+| 12 | Server gives a publisher endpoint but the TCP connection fails | *pending PRs #16 and #18* | | |
+| 13 | Malformed or incomplete message | bad JSON, bad UTF-8 or a missing `type`/`rq`/`data`: no reply (there is no RQ# to answer), datagram dropped; a missing or wrong field: that request's denial with `Malformed_Request` | `Error: ...` warning | `test_robustness`, each handler's tests, `test_tcp` |
+
 ## Logging
 
 The spec requires that the marker can see every message sent and received, plus progress and failures.
@@ -411,7 +431,7 @@ Run the tests **before every push / pull request**.
 | `tests/test_alerts.py` | ALERT distribution: notification matching, roles, CRITICAL needs an ACK, and which clients receive it over UDP; retransmission and ALERT_ACK (accepted, ignored, duplicate) over UDP |
 | `tests/test_update_alert.py` | ALERT_UPDATE: owner update, matching subscribers, CRITICAL update ACK, and denial reasons over UDP |
 | `tests/test_status_reports.py` | STATUS_REPORT: accepted report plus denial reasons (role, unknown incident, invalid status, endpoint mismatch, malformed) over UDP |
-| `tests/test_robustness.py` | unknown message types are logged without stopping the server; a restarted client restores its saved profile; a crashed handler replies `Server_Error` |
+| `tests/test_robustness.py` | unknown message types are logged without stopping the server; a restarted client restores its saved profile; a crashed handler replies `Server_Error`; malformed datagrams get no reply; a client shows a duplicate ALL_CLEAR once but ACKs both |
 | `tests/test_retransmission.py` | RetransmissionManager: retry timing, same RQ#, giving up after 3 attempts, many timers on one thread (unit tests, no server process) |
 | `tests/test_acks.py` | ALERT_ACK handling and delivery status: in-time and late ACKs, wrong late ACKs, older versions not overwriting newer ones (unit tests, no server process) |
 | `tests/test_incidents.py` | Incident model, version and status changes, and unique Incident_IDs (unit tests, no server process) |
