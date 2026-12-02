@@ -22,19 +22,34 @@ class ServerTestCase(unittest.TestCase):
 
     # =============================== SERVER CONTROL ===============================
     def start_server(self):
+        started = self.server_log().count("TCP listening on") # more than 0 when a test restarts the server
         self.server = subprocess.Popen(
             [sys.executable, "-m", "server.emergency_server", str(PORT), "state.json", *self.server_args],
             cwd=self.folder, # state file and logs/ go in the temp folder
             env={**os.environ, "PYTHONPATH": REPO}, # so "server" and "shared" can be imported
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
-        time.sleep(2) # give it time to bind the port
+        # the server logs this line once both its UDP and TCP ports are bound, so wait for it instead of a fixed time
+        deadline = time.time() + 10
+        while self.server_log().count("TCP listening on") == started:
+            if self.server.poll() is not None:
+                self.fail("the test server exited during startup (is port 5999 already in use?)")
+            self.assertLess(time.time(), deadline, "the test server did not start within 10 s")
+            time.sleep(0.05)
+
+    def server_log(self):
+        try:
+            with open(os.path.join(self.folder, "logs", "server.log")) as f:
+                return f.read()
+        except FileNotFoundError: # the server hasn't created it yet
+            return ""
 
     def stop_server(self):
-        if self.server.poll() is None:                 
+        if self.server.poll() is None:
             self.server.kill()
             self.server.wait()
-            time.sleep(1)  # give Windows a moment to release the TCP port before binding again
+            if os.name == "nt":
+                time.sleep(1)  # give Windows a moment to release the TCP port before binding again
 
     def new_client(self):
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
