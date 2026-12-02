@@ -2,7 +2,9 @@
 
 Our script for the 30-minute demo, following the demo marking scheme (`COEN366-F2026-Demo-Marking-Scheme-V2.pdf`).
 For each scenario, it lists what we type, what we point out to the TA, and which marking-scheme items it covers.
-The TA may ask for things in a different order, so each scenario also works on its own.
+We run the scenarios in order: later ones use the incidents created earlier (INC001 in scenario 2, INC002 in scenario 3,
+INC003 in scenario 6), and the versions given assume the earlier updates were made. If the TA asks for something in a
+different order, we use the Incident_ID that `ALERT_ACCEPTED` printed and the Version shown in the clients.
 
 Before the demo, we run the same scenarios automatically to check that everything still works:
 
@@ -71,18 +73,20 @@ Covers: *PUBLISH_ALERT → ALERT_ACCEPTED*, *SUBSCRIBER tries to publish → ALE
 
 ## 3. CRITICAL alert: ACKs, a client that doesn't answer, reconnecting
 
-Covers: *ALERT_ACK with the same RQ#*, *timeout + retransmission (max. 3 attempts)*, *UNCONFIRMED after the 3rd attempt; server keeps serving others*, *several timers active at once*, *GET_ACTIVE_ALERTS for a reconnected client*.
+Covers: *ALERT_ACK with the same RQ#, CRITICAL alert acknowledged by every receiver*, *timeout + retransmission (max. 3 attempts)*, *UNCONFIRMED after the 3rd attempt; server keeps serving others*, *several timers active at once*, *CRITICAL update requires ACK again*, *GET_ACTIVE_ALERTS for a reconnected client*.
 
-1. **T3** (C1): we type `q`. C1 is still registered but no longer answers, which is the lost ACK the marking scheme suggests.
-2. **T2** (P1), option `6`: `FIRE` / `HALL` / `CRITICAL` / `Fire alarm` / `Evacuate now` / *(empty)* → `INC002`
-3. While the server is still resending to C1, **T4** (C2), option `9`: `INC002` / `SAFE` → `STATUS_RECORDED`
-4. After about 7 s, in **T3**, we start C1 again with `python3 -m client.client_app 6001`, then choose option `10` (Get active alerts).
+1. **T2** (P1), option `6`: `FIRE` / `HALL` / `CRITICAL` / `Fire alarm` / `Evacuate now` / *(empty)* → `INC002`
+2. **T3** (C1): we type `q`. C1 is still registered but no longer answers (a lost ACK, as the marking scheme suggests).
+3. **T2** (P1), option `7`: `INC002` / `CRITICAL` / `Fire spreading` / `Stay away from the Hall building` → `ALERT_UPDATED` with Version 2
+4. While the server is still resending to C1, **T4** (C2), option `9`: `INC002` / `SAFE` → `STATUS_RECORDED`
+5. After about 7 s, in **T3**, we start C1 again with `python3 -m client.client_app 6001`, then choose option `10` (Get active alerts).
 
 **We point out:**
-- C2 shows the alert and sends `ALERT_ACK` with the **same RQ#** before displaying it. T1 logs `STATE  [ALERT_ACK] INC002 v1 received and confirmed by Bob`.
-- C1 never answers: T1 logs `STATE  [RETRANSMIT] ALERT rq=... to Alice (attempt 2/3)`, `(attempt 3/3)`, then `STATE  [UNCONFIRMED] ALERT rq=... to Alice after 3 attempts`.
+- Step 1: C1 and C2 both show the alert and send `ALERT_ACK` with the **same RQ#** as the ALERT they received, before displaying it. T1 logs `STATE  [ALERT_ACK] INC002 v1 received and confirmed by Alice` and `... by Bob`.
+- Step 3: the update is CRITICAL, so it needs an ACK again. C2 ACKs it (`INC002 v2 ... confirmed by Bob`), but C1 has quit: T1 logs `STATE  [RETRANSMIT] ALERT_UPDATE rq=... to Alice (attempt 2/3)`, `(attempt 3/3)`, then `STATE  [UNCONFIRMED] ALERT_UPDATE rq=... to Alice after 3 attempts`.
 - Each subscriber has its own timer, and the server answered C2's status report while it was still waiting for C1.
-- Step 4: C1 prints `Restored Alice on UDP port 6001` (its profile is in `profiles/6001.json`), and option `10` gets the alert it missed over **TCP**: `ACTIVE_ALERTS` with the number of records, then one record with Incident_ID, Version, Category, Location, Severity, Status, Title, Description and Attachment. It only includes incidents that match C1's subscriptions, so INC001 at EV isn't there.
+- Step 5: C1 prints `Restored Alice on UDP port 6001` (its profile is in `profiles/6001.json`), and option `10` gets the update it missed over **TCP**: `ACTIVE_ALERTS` with the number of records, then one record for INC002 at **Version 2** (`Fire spreading`) with Incident_ID, Version, Category, Location, Severity, Status, Title, Description and Attachment. It only includes incidents that match C1's subscriptions, so INC001 at EV isn't there.
+- On Windows, T1 may also log `ConnectionResetError ... Continuing...` while it resends to the closed C1. That's expected: the server ignores it and keeps running.
 
 ## 4. Server restart, lost ACKs and duplicate detection
 
@@ -90,13 +94,13 @@ Covers: *Server persistence test*, *duplicate detection at the client*, *CRITICA
 
 1. **T1**: we press `Ctrl+C` to stop the server. On Windows, if `Ctrl+C` does nothing, we close the terminal and open a new one in the repository root.
 2. **T1**: we start it again, this time ignoring every ALERT_ACK: `python3 -m server.emergency_server --ack-timeout 1 --drop-rate 1`
-3. **T2** (P1), option `7`: `INC002` / `CRITICAL` / `Fire spreading` / `Stay away from the Hall building`
+3. **T2** (P1), option `7`: `INC002` / `CRITICAL` / `Fire still spreading` / `Do not re-enter the Hall building`
 4. We wait for the two `UNCONFIRMED` lines in T1 (about 7 s). Then, in **T1**, we press `Ctrl+C` and start the server normally again: `python3 -m server.emergency_server --ack-timeout 1`
 
 **We point out:**
 - Step 2: T1 prints `STATE Restored users from server_states/server_state.json`, and nobody registers again. Users, subscriptions, incidents (with version and status), attachment metadata and status reports were all reloaded: `server_state.json` still has C2's `SAFE` for INC002.
-- Step 3: the update is accepted with `ALERT_UPDATED ... 'Version': 2`, so the restarted server still knew INC002 and who created it. C1 and C2 show `ALERT UPDATE` with Version 2.
-- The update is CRITICAL, so it needs an ACK again. T1 drops each ACK (`DROPPED ALERT_ACK ... (simulated packet loss)`) and resends the **same** ALERT_UPDATE. C1 and C2 ACK every copy but show it only once, and their logs have `Duplicate ALERT_UPDATE INC002 v2 ... not shown again.` Duplicates are detected by (Incident_ID, Version).
+- Step 3: the update is accepted with `ALERT_UPDATED ... 'Version': 3`, so the restarted server still knew INC002, its version and who created it. C1 and C2 show `ALERT UPDATE` with Version 3.
+- The update is CRITICAL, so it needs an ACK again. T1 drops each ACK (`DROPPED ALERT_ACK ... (simulated packet loss)`) and resends the **same** ALERT_UPDATE. C1 and C2 ACK every copy but show it only once, and their logs have `Duplicate ALERT_UPDATE INC002 v3 ... not shown again.` Duplicates are detected by (Incident_ID, Version).
 
 ## 5. Update, status reports and close
 
@@ -107,11 +111,13 @@ Covers: *UPDATE_ALERT → ALERT_UPDATED → ALERT_UPDATE*, *invalid update rejec
 3. **T3** (C1), option `9`: `INC002` / `NEED_HELP`, then option `9`: `INC002` / `SAFE` → `STATUS_RECORDED` twice
 4. **T3**, option `9`: `INC999` / `SAFE` → `STATUS_REJECTED Unknown_Incident`
 5. **T2** (P1), option `8`: `INC002` / `Fire out, building reopened` → `ALERT_CLOSED`
-6. **T3**, option `9`: `INC002` / `SAFE` → `STATUS_REJECTED Incident_Closed`. **T2**, option `7` on `INC002` → `ALERT_DENIED Incident_Closed`.
+6. **T2** (P1), option `8`: `INC001` / `Smoke cleared` → `ALERT_CLOSED`
+7. **T3**, option `9`: `INC002` / `SAFE` → `STATUS_REJECTED Incident_Closed`. **T2**, option `7` on `INC002` → `ALERT_DENIED Incident_Closed`.
 
 **We point out:**
 - Step 3: the server keeps only the latest status per client: `server_state.json` → `status_reports` → `INC002` → `Alice: SAFE`.
-- Step 5: C1 and C2 show `ALL CLEAR` with **Version 3** and ACK it, because ALL_CLEAR always needs an ACK, whatever the incident's severity. T1 logs `confirmed by Alice` and `confirmed by Bob`, and `server_state.json` shows INC002 with `"status": "CLOSED"` and `"version": 3`.
+- Step 5: C1 and C2 show `ALL CLEAR` with **Version 4** and ACK it. T1 logs `INC002 v4 received and confirmed by Alice` and `... by Bob`, and `server_state.json` shows INC002 with `"status": "CLOSED"` and `"version": 4`.
+- Step 6: INC001 was only a WARNING, yet C2 (the client that received it) gets `ALL CLEAR` with Version 2 and still ACKs it (`INC001 v2 received and confirmed by Bob`): ALL_CLEAR always needs an ACK, whatever the incident's severity.
 
 ## 6. Peer-to-peer attachments
 
@@ -125,20 +131,29 @@ Covers: *ATTACH_REQ → ATTACH_INFO*, *ATTACH_DENIED*, *GET_ATTACHMENT → ATTAC
 - Each client first asks the **server** over UDP: `ATTACH_REQ` → `ATTACH_INFO` with the publisher's name, IP and TCP port 7001.
 - It then connects **directly to P1** over TCP: `GET_ATTACHMENT` → `ATTACH_DATA` with `File_Size` and a SHA-256 `Checksum`, then exactly `File_Size` bytes. T1 shows no file traffic: the file never goes through the server.
 - Each client checks the checksum and replies `ATTACH_OK`, and the file is saved as `downloads/map.txt`.
-- P1 serves each client on its own thread (two `Subscriber confirmed: map.txt` lines in T2), separate from its UDP thread, so P1 stays responsive to the server during transfers.
+- P1 serves each client on its own connection and thread (two `Subscriber confirmed: map.txt` lines in T2, one per client), separate from the thread that receives its UDP messages.
 
-Pressing Enter in two terminals is rarely simultaneous, so `test_two_clients_download_at_once` also starts both downloads together on two threads.
+On one laptop, a transfer takes only milliseconds, so two people pressing Enter can't make two downloads overlap visibly. If the TA asks about concurrency, we explain the thread per connection and run `python3 -m unittest -v tests.test_demo_scenarios.TestAttachments`: `test_two_clients_download_at_once` starts both downloads at the same moment.
+
+**Persistence of attachment metadata and closed incidents**
+4. **T1**: `Ctrl+C`, then start the server again: `python3 -m server.emergency_server --ack-timeout 1`
+5. **T3** (C1), option `11`: `INC003` / `map.txt` → the download works again.
+
+We point out that `server_states/server_state.json` still has INC001 and INC002 as `CLOSED` (versions 2 and 4), INC003 as `ACTIVE` with `"attachment": "map.txt"` and `"publisher": "CampusSecurity"`, and C1's `SAFE` status. The restarted server answered `ATTACH_REQ` with P1's endpoint without anyone registering or publishing again.
 
 ## 7. Simulated failures: corrupted file, incomplete file, unavailable publisher
 
 Covers: *checksum mismatch or incomplete transfer → ATTACH_ERROR*, *unreachable publisher*, and the failures the TA may ask us to simulate.
+
+First we delete the copy downloaded in scenario 6, so we can show that a failed download saves nothing:
+`rm downloads/map.txt` (PowerShell: `Remove-Item downloads/map.txt`).
 
 **Corrupted file**
 1. **T2**: we type `q`, then restart P1 with `python3 -m client.client_app 6003 --simulate-file-error corrupt`
 2. **T3**, option `11`: `INC003` / `map.txt`
 
 We point out that P1 restores its profile (`Restored CampusSecurity`) and logs `SIMULATED corrupt file: changed the first byte of map.txt after computing its checksum`.
-C1's SHA-256 doesn't match, so it replies `ATTACH_ERROR Checksum_Mismatch`, retries up to 3 times, then gives up and saves nothing. P1 logs `Subscriber reported error: Checksum_Mismatch`.
+C1's SHA-256 doesn't match, so it replies `ATTACH_ERROR Checksum_Mismatch`, retries up to 3 times, then gives up: `downloads/map.txt` doesn't exist. P1 logs `Subscriber reported error: Checksum_Mismatch`.
 
 **Incomplete file**: we do the same with `--simulate-file-error incomplete`. P1 sends half of `File_Size` bytes and closes the connection, so C1 replies `ATTACH_ERROR Incomplete_Transfer` and retries.
 
@@ -153,7 +168,7 @@ If the TA asks for a publisher that has **de-registered** (option `2` in T2), th
 
 Covers: *error/exception handling*, *STATUS_REJECTED for a non-registered client*. Our menus only send well-formed requests, so we send these from any free terminal.
 
-A malformed datagram (not JSON): there's no reply, and T1 logs a warning starting with `Error:` and keeps running.
+A malformed datagram (not JSON): there's no reply, and T1 logs a warning `[('127.0.0.1', ...)] Error: Invalid UTF-8 JSON` and keeps running.
 ```bash
 python3 -c "import socket; socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b'not json', ('127.0.0.1', 5000))"
 ```
