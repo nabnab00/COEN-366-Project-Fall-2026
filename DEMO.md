@@ -77,13 +77,13 @@ Covers: *ALERT_ACK with the same RQ#, CRITICAL alert acknowledged by every recei
 
 1. **T2** (P1), option `6`: `FIRE` / `HALL` / `CRITICAL` / `Fire alarm` / `Evacuate now` / *(empty)* → `INC002`
 2. **T3** (C1): we type `q`. C1 is still registered but no longer answers (a lost ACK, as the marking scheme suggests).
-3. **T2** (P1), option `7`: `INC002` / `CRITICAL` / `Fire spreading` / `Stay away from the Hall building` → `ALERT_UPDATED` with Version 2
-4. While the server is still resending to C1, **T4** (C2), option `9`: `INC002` / `SAFE` → `STATUS_RECORDED`
+3. **T4** (C2): we type option `9`, `INC002` and `SAFE`, but **don't press Enter after `SAFE` yet**: the server only resends for about 7 s, so we prepare this first.
+4. **T2** (P1), option `7`: `INC002` / `CRITICAL` / `Fire spreading` / `Stay away from the Hall building` → `ALERT_UPDATED` with Version 2. While the server is still resending to C1, we press Enter in **T4** → `STATUS_RECORDED`
 5. After about 7 s, in **T3**, we start C1 again with `python3 -m client.client_app 6001`, then choose option `10` (Get active alerts).
 
 **We point out:**
 - Step 1: C1 and C2 both show the alert and send `ALERT_ACK` with the **same RQ#** as the ALERT they received, before displaying it. T1 logs `STATE  [ALERT_ACK] INC002 v1 received and confirmed by Alice` and `... by Bob`.
-- Step 3: the update is CRITICAL, so it needs an ACK again. C2 ACKs it (`INC002 v2 ... confirmed by Bob`), but C1 has quit: T1 logs `STATE  [RETRANSMIT] ALERT_UPDATE rq=... to Alice (attempt 2/3)`, `(attempt 3/3)`, then `STATE  [UNCONFIRMED] ALERT_UPDATE rq=... to Alice after 3 attempts`.
+- Step 4: the update is CRITICAL, so it needs an ACK again. C2 ACKs it (`INC002 v2 ... confirmed by Bob`), but C1 has quit: T1 logs `STATE  [RETRANSMIT] ALERT_UPDATE rq=... to Alice (attempt 2/3)`, `(attempt 3/3)`, then `STATE  [UNCONFIRMED] ALERT_UPDATE rq=... to Alice after 3 attempts`.
 - Each subscriber has its own timer, and the server answered C2's status report while it was still waiting for C1.
 - Step 5: C1 prints `Restored Alice on UDP port 6001` (its profile is in `profiles/6001.json`), and option `10` gets the update it missed over **TCP**: `ACTIVE_ALERTS` with the number of records, then one record for INC002 at **Version 2** (`Fire spreading`) with Incident_ID, Version, Category, Location, Severity, Status, Title, Description and Attachment. It only includes incidents that match C1's subscriptions, so INC001 at EV isn't there.
 - On Windows, T1 may also log `ConnectionResetError ... Continuing...` while it resends to the closed C1. That's expected: the server ignores it and keeps running.
@@ -98,7 +98,7 @@ Covers: *Server persistence test*, *duplicate detection at the client*, *CRITICA
 4. We wait for the two `UNCONFIRMED` lines in T1 (about 7 s). Then, in **T1**, we press `Ctrl+C` and start the server normally again: `python3 -m server.emergency_server --ack-timeout 1`
 
 **We point out:**
-- Step 2: T1 prints `STATE Restored users from server_states/server_state.json`, and nobody registers again. Users, subscriptions, incidents (with version and status), attachment metadata and status reports were all reloaded: `server_state.json` still has C2's `SAFE` for INC002.
+- Step 2: T1 prints `STATE Restored users from server_states/server_state.json`, and nobody registers again. Users, subscriptions, incidents (with version and status) and status reports were all reloaded: `server_state.json` still has C2's `SAFE` for INC002. We show attachment metadata and closed incidents surviving a restart in scenario 6.
 - Step 3: the update is accepted with `ALERT_UPDATED ... 'Version': 3`, so the restarted server still knew INC002, its version and who created it. C1 and C2 show `ALERT UPDATE` with Version 3.
 - The update is CRITICAL, so it needs an ACK again. T1 drops each ACK (`DROPPED ALERT_ACK ... (simulated packet loss)`) and resends the **same** ALERT_UPDATE. C1 and C2 ACK every copy but show it only once, and their logs have `Duplicate ALERT_UPDATE INC002 v3 ... not shown again.` Duplicates are detected by (Incident_ID, Version).
 
@@ -136,6 +136,7 @@ Covers: *ATTACH_REQ → ATTACH_INFO*, *ATTACH_DENIED*, *GET_ATTACHMENT → ATTAC
 On one laptop, a transfer takes only milliseconds, so two people pressing Enter can't make two downloads overlap visibly. If the TA asks about concurrency, we explain the thread per connection and run `python3 -m unittest -v tests.test_demo_scenarios.TestAttachments`: `test_publisher_serves_others_while_a_transfer_is_open` keeps one transfer open and checks that P1 still serves a second client and still publishes over UDP.
 
 **Persistence of attachment metadata and closed incidents**
+
 4. **T1**: `Ctrl+C`, then start the server again: `python3 -m server.emergency_server --ack-timeout 1`
 5. **T3** (C1), option `11`: `INC003` / `map.txt` → the download works again.
 
