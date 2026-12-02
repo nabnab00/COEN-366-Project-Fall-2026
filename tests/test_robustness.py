@@ -87,7 +87,7 @@ class TestMalformedDatagram(ServerTestCase):
 
 
 class TestClientDuplicateAlert(unittest.TestCase):
-    """a client that receives the same ALL_CLEAR twice ACKs both copies but shows it once"""
+    """a client that receives the same ALERT or ALL_CLEAR twice ACKs both copies but shows it once"""
 
     def close_log(self, client):
         # an open log file would stop the temporary folder from being deleted on Windows
