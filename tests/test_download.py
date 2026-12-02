@@ -10,7 +10,7 @@ import unittest
 from unittest import mock
 
 from client.client_app import CENRSClient
-from server.peer_file_server import PeerFileServer
+from client.peer_file_server import PeerFileServer
 from shared.tcp import TCPConnection
 from tests.helpers import SERVER, ServerTestCase
 

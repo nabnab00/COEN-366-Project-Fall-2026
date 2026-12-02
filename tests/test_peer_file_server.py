@@ -4,7 +4,7 @@ import threading
 import unittest
 from pathlib import Path
 
-from server.peer_file_server import PeerFileServer
+from client.peer_file_server import PeerFileServer
 from shared.tcp import TCPConnection
 
 
