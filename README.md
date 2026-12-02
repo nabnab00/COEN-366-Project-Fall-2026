@@ -133,7 +133,7 @@ The server listens on UDP `127.0.0.1:5000` and on TCP at the same host and port 
 It saves its state to `server_states/server_state.json`.
 On startup it restores the saved users, subscriptions, incidents, status reports, alert recipients and delivery status (see [Recovering after a restart](#recovering-after-a-restart)).
 
-Optional arguments (only needed for testing; the demo uses the defaults):
+Optional arguments (only needed for testing and the demo; [DEMO.md](DEMO.md) uses `--ack-timeout` and `--drop-rate`):
 
 | Argument | Default | Meaning |
 |----------|---------|---------|
