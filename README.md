@@ -525,6 +525,7 @@ Run the tests **before every push / pull request**.
 | `tests/test_packet_loss.py` | simulated packet loss (`--drop-rate`): lost ACKs cause 3 copies then UNCONFIRMED, and the server keeps answering other clients meanwhile |
 | `tests/test_close_alert.py` | CLOSE_ALERT: ALL_CLEAR to old and new subscribers, retransmission and ACK, closing twice, wrong publisher, unknown incident |
 | `tests/test_attachments.py` | ATTACH_REQ --> ATTACH_INFO endpoint fields and denial reasons (unknown incident, file mismatch, role, publisher unavailable) |
+| `tests/test_peer_file_server.py` | Publisher peer file server on its own: ATTACH_DATA header and exact bytes, ATTACH_ERROR reasons (unknown incident or file, file not found, revoked attachment, path traversal, wrong message type), several subscribers at once |
 | `tests/test_download.py` | Peer download: happy path to `downloads/`, ATTACH_DENIED cases, connection refused / checksum mismatch / incomplete transfer / file-not-found retries (up to 3) |
 
 
