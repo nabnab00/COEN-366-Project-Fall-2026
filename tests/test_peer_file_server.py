@@ -65,8 +65,8 @@ class TestPeerFileServer(unittest.TestCase):
         })
 
 
-    def test_checksum_mismatch_sends_attach_error(self):
-        """Test: client sends ATTACH_ERROR message if checksum mismatch for received attachment data."""
+    def test_subscriber_can_send_checksum_error(self):
+        """Test: after receiving the data, the subscriber can send ATTACH_ERROR (Checksum_Mismatch) on the same connection."""
         # subscriber still replies on the same connection after a bad checksum
         tcp = self.request("INC102", self.filename, rq=95)
 
@@ -116,8 +116,8 @@ class TestPeerFileServer(unittest.TestCase):
         self.assertEqual(reply["data"]["Reason"], "Unknown_Incident_Or_File")
 
 
-    def test_path_configuration_rejected(self):
-        """Test: peer server sends ATTACH_ERROR message if path configuration is attempted."""
+    def test_path_traversal_rejected(self):
+        """Test: peer server sends ATTACH_ERROR message if the file name tries to leave the shared folder."""
         tcp = self.request("INC102", "../secret.txt", rq=100)
         reply = tcp.recv_message()
         self.assertEqual(reply["type"], "ATTACH_ERROR")
