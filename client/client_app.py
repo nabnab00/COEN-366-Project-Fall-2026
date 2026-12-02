@@ -654,7 +654,7 @@ class CENRSClient:
         if self.peer_file_server:
             self.peer_file_server.stop()
             self.peer_file_server = None
-        self.peer_file_server = PeerFileServer(self.tcp_port)
+        self.peer_file_server = PeerFileServer(self.tcp_port, log=self.log)
         self.peer_file_server.start()
         # after a restart, incident_files is empty, so restore them from profile
         for incident_id, filename in self.authorized_attachments.items():
