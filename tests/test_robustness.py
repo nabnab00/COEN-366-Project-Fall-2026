@@ -1,7 +1,8 @@
-import json, logging, os, subprocess, sys, tempfile, time, unittest
+import contextlib, io, json, logging, os, socket, subprocess, sys, tempfile, time, unittest
 from shared.protocol import ProtocolMessage
 from server.emergency_server import EmergencyServer
-from tests.helpers import REPO, ServerTestCase
+from client.client_app import CENRSClient
+from tests.helpers import REPO, SERVER, ServerTestCase
 
 
 class TestUnknownMessageType(ServerTestCase):
@@ -60,3 +61,67 @@ class TestHandlerCrash(unittest.TestCase):
 
     def test_crash_on_alert_ack_sends_nothing(self):
         self.assertEqual(self.handle("ALERT_ACK"), [])
+
+
+class TestMalformedDatagram(ServerTestCase):
+    """a datagram that is not a valid message gets no reply, is logged, and the server keeps running."""
+
+    def test_malformed_datagrams_are_ignored(self):
+        client = self.new_client()
+        client.sendto(b"not json", SERVER)
+        client.sendto(b'{"type": "REGISTER", "data": {}}', SERVER) # no rq
+        client.sendto(b"\xff\xfe", SERVER) # not UTF-8
+
+        # the first reply is for the REGISTER, so the three bad datagrams got no reply
+        self.assertEqual(self.register(client, "Alice")["type"], "REGISTERED")
+
+        log_file = os.path.join(self.folder, "logs", "server.log")
+        deadline = time.time() + 2
+        while self.read(log_file).count("Error:") < 3:
+            self.assertLess(time.time(), deadline, "not every malformed datagram was logged")
+            time.sleep(0.05)
+
+    def read(self, path):
+        with open(path) as f:
+            return f.read()
+
+
+class TestClientDuplicateAlert(unittest.TestCase):
+    """a client that receives the same ALL_CLEAR twice ACKs both copies but shows it once"""
+
+    def close_log(self, client):
+        # an open log file would stop the temporary folder from being deleted on Windows
+        for handler in client.log.handlers[:]:
+            handler.close()
+            client.log.removeHandler(handler)
+
+    def test_duplicate_all_clear_is_acked_but_shown_once(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.addCleanup(os.chdir, os.getcwd())
+
+        # the client writes logs/ in the current folder
+        os.chdir(folder.name)
+
+        # stands in for the server, collects ACKs
+        server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM) 
+        server.bind(("127.0.0.1", 0))
+        server.settimeout(1)
+        self.addCleanup(server.close)
+
+        all_clear = {"type": "ALL_CLEAR", "rq": 9, "data": {"Incident_ID": "INC001", "Version": 2, "Message": "Resolved"}}
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()): # keep the client's console log quiet
+            client = CENRSClient(server_port=server.getsockname()[1])
+            self.addCleanup(client.sock.close)
+            self.addCleanup(self.close_log, client)
+            client.name = "Alice"
+            # first copy
+            client.handle_incoming_message(all_clear)
+            # retransmitted copy
+            client.handle_incoming_message(all_clear)
+
+        acks = [ProtocolMessage.decode(server.recvfrom(4096)[0]) for _ in range(2)]
+        self.assertEqual([ack["type"] for ack in acks], ["ALERT_ACK", "ALERT_ACK"])
+        self.assertEqual(acks[0]["data"], {"Incident_ID": "INC001", "Version": 2, "Name": "Alice"})
+        self.assertEqual(output.getvalue().count("ALL CLEAR"), 1)

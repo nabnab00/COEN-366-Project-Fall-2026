@@ -100,6 +100,9 @@ class CENRSClient:
             if not duplicate:
                 self.seen_alerts.add(alert_key)
 
+        if duplicate:
+            self.log.info(f"Duplicate {msg_type} {incident_id} v{version} (RQ: {msg['rq']}), not shown again.")
+
         if not duplicate:
 
             if msg_type == "ALERT":
