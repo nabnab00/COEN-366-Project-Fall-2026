@@ -133,7 +133,7 @@ Covers: *ATTACH_REQ → ATTACH_INFO*, *ATTACH_DENIED*, *GET_ATTACHMENT → ATTAC
 - Each client checks the checksum and replies `ATTACH_OK`, and the file is saved as `downloads/map.txt`.
 - P1 serves each client on its own connection and thread (two `Subscriber confirmed: map.txt` lines in T2, one per client), separate from the thread that receives its UDP messages.
 
-On one laptop, a transfer takes only milliseconds, so two people pressing Enter can't make two downloads overlap visibly. If the TA asks about concurrency, we explain the thread per connection and run `python3 -m unittest -v tests.test_demo_scenarios.TestAttachments`: `test_two_clients_download_at_once` starts both downloads at the same moment.
+On one laptop, a transfer takes only milliseconds, so two people pressing Enter can't make two downloads overlap visibly. If the TA asks about concurrency, we explain the thread per connection and run `python3 -m unittest -v tests.test_demo_scenarios.TestAttachments`: `test_publisher_serves_others_while_a_transfer_is_open` keeps one transfer open and checks that P1 still serves a second client and still publishes over UDP.
 
 **Persistence of attachment metadata and closed incidents**
 4. **T1**: `Ctrl+C`, then start the server again: `python3 -m server.emergency_server --ack-timeout 1`
@@ -198,6 +198,6 @@ If the TA asks about other abnormal cases, the README's [Error handling (§4)](R
 | 3. CRITICAL alert, client not answering | `test_client_not_answering_becomes_unconfirmed` |
 | 4. Server restart, lost ACKs, duplicates | `test_restart_then_get_active_alerts`, `test_critical_alert_resent_then_unconfirmed` |
 | 5. Update, status reports, close | `test_update_status_report_and_close` |
-| 6. Peer-to-peer attachments | `test_two_clients_download_at_once` |
+| 6. Peer-to-peer attachments | `test_two_clients_download_at_once`, `test_publisher_serves_others_while_a_transfer_is_open` |
 | 7. Simulated failures | `test_corrupt_file`, `test_incomplete_file`, `test_publisher_offline`, `test_publisher_deregistered` |
 | 8. Malformed messages | `tests/test_robustness.py` (`TestMalformedDatagram`), `tests/test_status_reports.py` |

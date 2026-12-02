@@ -8,6 +8,7 @@ The nodes match the demo marking scheme: publisher P1 (CampusSecurity), subscrib
 import contextlib, io, os, socket, threading, time, unittest
 
 from client.client_app import CENRSClient
+from shared.tcp import TCPConnection
 from tests.helpers import SERVER, ServerTestCase
 
 
@@ -120,22 +121,31 @@ class TestPublishAndDistribution(DemoTestCase):
 
 
 class TestClientNotAnswering(DemoTestCase):
-    """Scenario 3: C1 has quit, so its ACK never comes; C2 is served normally meanwhile."""
+    """Scenario 3: both clients ACK a CRITICAL alert; then C1 quits and never ACKs a CRITICAL update,
+    while C2 is served normally."""
 
     server_args = ["--ack-timeout", "0.2"]
 
     def test_client_not_answering_becomes_unconfirmed(self):
         publisher, alice = self.publisher(), self.c1()
         self.c2()
-        alice.sock.close()  # C1 quits without de-registering
 
+        # every receiver ACKs the CRITICAL alert
         self.publish(publisher, "FIRE", "HALL", "CRITICAL", "Fire alarm", "Evacuate now")
+        self.wait_until(lambda: self.delivery("INC001", "Alice") == self.delivery("INC001", "Bob") == "CONFIRMED",
+                        "the CRITICAL alert was not ACKed by both clients")
 
-        # each subscriber has its own timer: Bob's ACK confirms his delivery straight away
-        self.wait_until(lambda: self.delivery("INC001", "Bob") == "CONFIRMED", "Bob's ACK was not recorded")
-        # Alice's copies go unanswered: 3 transmissions, then UNCONFIRMED
-        self.wait_until(lambda: self.delivery("INC001", "Alice") == "UNCONFIRMED", "Alice never became UNCONFIRMED")
-        self.assertIn("[RETRANSMIT] ALERT rq=1 to Alice (attempt 3/3)", self.server_log())
+        alice.sock.close()  # C1 quits without de-registering
+        publisher.update_alert("INC001", "CRITICAL", "Fire spreading", "Stay away from the Hall building")
+
+        # a CRITICAL update needs an ACK again; each client has its own timer
+        def deliveries():
+            return self.saved_full_state()["delivery_status"]["INC001"]
+        self.wait_until(lambda: deliveries()["Alice"] == {"version": 2, "status": "UNCONFIRMED"},
+                        "Alice never became UNCONFIRMED for the update")
+        self.assertEqual(deliveries()["Bob"], {"version": 2, "status": "CONFIRMED"})
+        self.assertIn("ALERT_UPDATE", self.server_log())
+        self.assertIn("to Alice (attempt 3/3)", self.server_log())
         self.assertNotIn("to Bob (attempt", self.server_log())
 
 
@@ -187,7 +197,8 @@ class TestUpdateThenClose(DemoTestCase):
         publisher, alice, bob = self.publisher(), self.c1(), self.c2()
 
         self.publish(publisher, "FIRE", "HALL", "WARNING", "Smoke reported", "Avoid the 2nd floor")
-        publisher.update_alert("INC001", "CRITICAL", "Fire confirmed", "Evacuate now")
+        # the incident stays WARNING, so the ALL_CLEAR ACKs below can't come from a CRITICAL severity
+        publisher.update_alert("INC001", "WARNING", "Smoke spreading", "Avoid the whole building")
         for subscriber in (alice, bob):
             self.wait_until(lambda: "ALERT_UPDATE" in self.log(subscriber), f"{subscriber.name} got no ALERT_UPDATE")
 
@@ -196,17 +207,19 @@ class TestUpdateThenClose(DemoTestCase):
         self.wait_until(lambda: "Not_Incident_Publisher" in self.log(bob), "update by another publisher was not refused")
 
         # the server keeps the latest status per client
+        # (one at a time: the server handles each datagram on its own thread, so they could swap)
         alice.status_report("INC001", "SAFE")
+        self.wait_until(lambda: self.log(alice).count("STATUS_RECORDED") == 1, "first status report not recorded")
         alice.status_report("INC001", "NEED_HELP")
-        self.wait_until(lambda: self.log(alice).count("STATUS_RECORDED") == 2, "status reports not recorded")
+        self.wait_until(lambda: self.log(alice).count("STATUS_RECORDED") == 2, "second status report not recorded")
 
         publisher.close_alert("INC001", "Fire out")
         for subscriber in (alice, bob):
             self.wait_until(lambda: "ALL_CLEAR" in self.log(subscriber), f"{subscriber.name} got no ALL_CLEAR")
 
-        # ALL_CLEAR always needs an ACK; both clients sent one
+        # ALL_CLEAR always needs an ACK, whatever the severity; both clients sent one
         self.wait_until(lambda: all(
-            self.saved_full_state()["delivery_status"]["INC001"][name] == {"version": 3, "status": "CONFIRMED"}
+            self.saved_full_state()["delivery_status"].get("INC001", {}).get(name) == {"version": 3, "status": "CONFIRMED"}
             for name in ("Alice", "Bob")), "ALL_CLEAR not confirmed by both clients")
         saved = self.saved_full_state()
         self.assertEqual(saved["incidents"]["INC001"]["status"], "CLOSED")
@@ -241,6 +254,26 @@ class TestAttachments(DemoTestCase):
             self.assertIn("ATTACH_OK", self.log(client))
         with open("downloads/map.txt") as f:
             self.assertEqual(f.read(), "Exit by the east stairs")
+
+    def test_publisher_serves_others_while_a_transfer_is_open(self):
+        """A first transfer is still open, so a publisher serving one connection at a time would be stuck on it.
+        P1 still serves C2 on a second connection, and still handles UDP (a new publish)."""
+        publisher = self.publish_with_map()
+        bob = self.c2()
+
+        # the first subscriber reads the ATTACH_DATA header, then doesn't reply yet: P1's thread waits for ATTACH_OK
+        first = TCPConnection.connect("127.0.0.1", publisher.tcp_port, timeout=5)
+        self.addCleanup(first.close)
+        first.send_message("GET_ATTACHMENT", 1, {"Subscriber_Name": "Alice", "Incident_ID": "INC001", "File_Name": "map.txt"})
+        self.assertEqual(first.recv_message()["type"], "ATTACH_DATA")
+
+        started = time.time()
+        bob.download_attachment("INC001", "map.txt")
+        self.assertIn("ATTACH_OK", self.log(bob))
+        # one connection at a time would make Bob wait for the first transfer's 10 s timeout
+        self.assertLess(time.time() - started, 5)
+
+        self.publish(publisher, "FIRE", "HALL", "INFO", "Drill over", "Back inside")  # UDP still works meanwhile
 
     def test_corrupt_file(self):
         """The publisher runs with --simulate-file-error corrupt."""
