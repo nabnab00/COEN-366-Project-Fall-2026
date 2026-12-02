@@ -125,6 +125,10 @@ class TestClientDuplicateAlert(unittest.TestCase):
         self.assertEqual([ack["type"] for ack in acks], ["ALERT_ACK", "ALERT_ACK"])
         self.assertEqual(acks[0]["data"], {"Incident_ID": "INC001", "Version": 2, "Name": "Alice"})
         self.assertEqual(output.getvalue().count("ALL CLEAR"), 1)
+        for handler in client.log.handlers:
+            handler.flush()
+        with open(os.path.join(folder.name, "logs", f"client_{client.local_udp_port}.log")) as f:
+            self.assertIn("Duplicate ALL_CLEAR INC001 v2", f.read())
 
     def test_duplicate_alert_is_acked_but_shown_once(self):
         folder = tempfile.TemporaryDirectory()
@@ -159,3 +163,7 @@ class TestClientDuplicateAlert(unittest.TestCase):
         self.assertEqual([ack["type"] for ack in acks], ["ALERT_ACK", "ALERT_ACK"])
         self.assertEqual(acks[0]["data"], {"Incident_ID": "INC102", "Version": 1, "Name": "Alice"})
         self.assertEqual(output.getvalue().count("EMERGENCY ALERT"), 1)
+        for handler in client.log.handlers:
+            handler.flush()
+        with open(os.path.join(folder.name, "logs", f"client_{client.local_udp_port}.log")) as f:
+            self.assertIn("Duplicate ALERT INC102 v1", f.read())
