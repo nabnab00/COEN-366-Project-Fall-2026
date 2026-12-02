@@ -12,8 +12,11 @@ from shared.logger import log_recv, log_send
 
 class PeerFileServer:
 
-    def __init__(self, tcp_port, folder="shared_files", log=None):
+    def __init__(self, tcp_port, folder="shared_files", log=None, file_error=None):
         self.tcp_port = tcp_port
+        # for the demo: "corrupt" changes one byte after the checksum is computed,
+        # "incomplete" sends half of File_Size bytes and closes the connection
+        self.file_error = file_error
         # the client passes its own logger, so transfers appear in logs/client_<port>.log
         self.log = log or logging.getLogger("peer_file_server")
         self.folder = Path(folder)
@@ -63,7 +66,8 @@ class PeerFileServer:
         # port 0 lets the OS pick a free port (useful for tests)
         self.tcp_port = self.sock.getsockname()[1]
 
-        self.log.info(f"File server listening on TCP port {self.tcp_port}")
+        simulating = f" (simulating {self.file_error} files)" if self.file_error else ""
+        self.log.info(f"File server listening on TCP port {self.tcp_port}{simulating}")
 
         threading.Thread(
             target=self.accept_clients,
@@ -155,6 +159,14 @@ class PeerFileServer:
                 }
                 tcp.send_message("ATTACH_DATA", rq, header)
                 log_send(self.log, addr, "ATTACH_DATA", rq, header, tcp=True)
+
+                if self.file_error == "corrupt" and content:
+                    content = bytes([content[0] ^ 0xFF]) + content[1:]
+                    self.log.warning(f"SIMULATED corrupt file: changed the first byte of {filename} after computing its checksum")
+                elif self.file_error == "incomplete":
+                    self.log.warning(f"SIMULATED incomplete transfer: sending {len(content) // 2} of {len(content)} bytes of {filename}, then closing")
+                    tcp.send_bytes(content[:len(content) // 2])
+                    return  # leaving the with block closes the connection early
 
                 tcp.send_bytes(content)
                 self.log.info(f"Sent file: {filename}")

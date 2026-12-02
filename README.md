@@ -159,14 +159,16 @@ python3 -m client.client_app 6002
 - The client saves its profile in `profiles/`. Starting it again on the same port restores that profile.
 - With no port, the client picks a free port the first time and saves it in `profiles/client_profile.json`.
 
-Optional argument (only needed for testing):
+Optional arguments (only needed for testing and the demo):
 
 | Argument | Default | Meaning |
 |----------|---------|---------|
 | `--server-port` | `5000` | UDP port of the server to talk to |
+| `--simulate-file-error` | off | publisher only: `corrupt` changes one byte of each attachment after computing its checksum (the subscriber replies `ATTACH_ERROR Checksum_Mismatch`); `incomplete` sends half of `File_Size` bytes and closes the connection (`Incomplete_Transfer`) |
 
 ```bash
-python3 -m client.client_app 6101 --server-port 5099   # talk to the test server
+python3 -m client.client_app 6101 --server-port 5099                 # talk to the test server
+python3 -m client.client_app 6003 --simulate-file-error corrupt      # a publisher that sends corrupted files
 ```
 When switching to a different server, use a client port you haven't used before.
 Otherwise the client restores a profile that the other server has never heard of.
