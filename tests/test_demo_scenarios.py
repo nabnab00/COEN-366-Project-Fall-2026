@@ -85,9 +85,6 @@ class DemoTestCase(ServerTestCase):
         with open(f"logs/client_{client.local_udp_port}.log") as f:
             return f.read()
 
-    def delivery(self, incident_id, name):
-        return self.saved_full_state()["delivery_status"].get(incident_id, {}).get(name, {}).get("status")
-
     def wait_until(self, condition, message, timeout=5):
         # messages are handled on background threads, so give them a moment
         deadline = time.time() + timeout
@@ -132,18 +129,19 @@ class TestClientNotAnswering(DemoTestCase):
 
         # every receiver ACKs the CRITICAL alert
         self.publish(publisher, "FIRE", "HALL", "CRITICAL", "Fire alarm", "Evacuate now")
-        self.wait_until(lambda: self.delivery("INC001", "Alice") == self.delivery("INC001", "Bob") == "CONFIRMED",
+        # checking server logs instead of polling state.json file to avoid PermissionError and crashes on Windows OS
+        self.wait_until(lambda: ("INC001 v1 received and confirmed by Alice" in self.server_log()
+                                 and "INC001 v1 received and confirmed by Bob" in self.server_log()),
                         "the CRITICAL alert was not ACKed by both clients")
 
         alice.sock.close()  # C1 quits without de-registering
         publisher.update_alert("INC001", "CRITICAL", "Fire spreading", "Stay away from the Hall building")
 
         # a CRITICAL update needs an ACK again; each client has its own timer
-        def deliveries():
-            return self.saved_full_state()["delivery_status"]["INC001"]
-        self.wait_until(lambda: deliveries()["Alice"] == {"version": 2, "status": "UNCONFIRMED"},
+        self.wait_until(lambda: "INC001 v2 received and confirmed by Bob" in self.server_log(),
+                        "Bob never confirmed the CRITICAL update")
+        self.wait_until(lambda: "to Alice after 3 attempts" in self.server_log(),
                         "Alice never became UNCONFIRMED for the update")
-        self.assertEqual(deliveries()["Bob"], {"version": 2, "status": "CONFIRMED"})
         self.assertIn("ALERT_UPDATE", self.server_log())
         self.assertIn("to Alice (attempt 3/3)", self.server_log())
         self.assertNotIn("to Bob (attempt", self.server_log())
@@ -160,7 +158,8 @@ class TestCriticalAlertWithPacketLoss(DemoTestCase):
         self.publish(publisher, "FIRE", "HALL", "CRITICAL", "Fire alarm", "Evacuate now")
 
         # waits of 0.2 s, 0.4 s and 0.8 s, then UNCONFIRMED
-        self.wait_until(lambda: self.delivery("INC001", "Alice") == "UNCONFIRMED", "delivery never became UNCONFIRMED")
+        self.wait_until(lambda: "to Alice after 3 attempts" in self.server_log(),
+                        "delivery never became UNCONFIRMED")
 
         self.assertEqual(self.server_log().count("DROPPED ALERT_ACK"), 3)
         self.assertEqual(self.log(alice).count("ALERT_ACK"), 3)                # Alice ACKed every copy
@@ -218,9 +217,11 @@ class TestUpdateThenClose(DemoTestCase):
             self.wait_until(lambda: "ALL_CLEAR" in self.log(subscriber), f"{subscriber.name} got no ALL_CLEAR")
 
         # ALL_CLEAR always needs an ACK, whatever the severity; both clients sent one
-        self.wait_until(lambda: all(
-            self.saved_full_state()["delivery_status"].get("INC001", {}).get(name) == {"version": 3, "status": "CONFIRMED"}
-            for name in ("Alice", "Bob")), "ALL_CLEAR not confirmed by both clients")
+        self.wait_until(lambda: ("INC001 v3 received and confirmed by Alice" in self.server_log()
+                                 and "INC001 v3 received and confirmed by Bob" in self.server_log()),
+                        "ALL_CLEAR not confirmed by both clients")
+        
+        # one read after ACKs finished to ensure the saves are done
         saved = self.saved_full_state()
         self.assertEqual(saved["incidents"]["INC001"]["status"], "CLOSED")
         self.assertEqual(saved["status_reports"]["INC001"]["Alice"], "NEED_HELP")
