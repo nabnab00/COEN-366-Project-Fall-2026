@@ -720,6 +720,64 @@ class CENRSClient:
             print("Attachment:", r.get("Attachment"))
         return records
 
+    def get_delivery_stats(self, incident_id=None):
+        """Bonus: Ask the server for delivery statuses on this publisher's incidents."""
+        if self.name is None:
+            print("You must register first.")
+            return None
+
+        rq_num = self.rq_gen.get_next()
+        payload = {"Name": self.name}
+        if incident_id:
+            payload["Incident_ID"] = incident_id.strip().upper()
+        records = []
+        try:
+            with TCPConnection.connect(*self.server_tcp_addr) as tcp:
+                tcp.send_message("GET_DELIVERY_STATS", rq_num, payload)
+                log_send(self.log, self.server_tcp_addr, "GET_DELIVERY_STATS", rq_num, payload, tcp=True)
+
+                reply = tcp.recv_message()
+                log_recv(self.log, self.server_tcp_addr, reply["type"], reply["rq"], reply["data"], tcp=True)
+                if reply["rq"] != rq_num:
+                    raise MalformedMessageError(f"Unexpected rq {reply['rq']!r}, expected {rq_num}")
+                if reply["type"] != "DELIVERY_STATS":
+                    print(f"Request denied: {reply['data'].get('Reason', 'unknown reason')}")
+                    return None
+
+                count = reply["data"].get("Number_Incidents")
+                if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+                    raise MalformedMessageError(f"Invalid Number_Incidents: {count!r}")
+
+                for _ in range(count):
+                    record = tcp.recv_message()
+                    log_recv(self.log, self.server_tcp_addr, record["type"], record["rq"], record["data"], tcp=True)
+                    if record["type"] != "DELIVERY_STAT" or record["rq"] != rq_num:
+                        raise MalformedMessageError(
+                            f"Expected DELIVERY_STAT rq={rq_num}, got {record['type']} rq={record['rq']}")
+                    records.append(record["data"])
+        except (OSError, ConnectionClosedError, MalformedMessageError) as e:
+            self.log.error(f"GET_DELIVERY_STATS rq={rq_num} failed: {e}")
+            print(f"Could not get delivery stats: {e}")
+            return None
+
+        if not records:
+            print("\nNo incidents found for delivery stats.")
+        for r in records:
+            summary = r.get("Summary") or {}
+            print(f"\nDELIVERY  {r.get('Incident_ID')}  v{r.get('Version')}  "
+                  f"{r.get('Severity')}  {r.get('Status')}  -  {r.get('Title')}")
+            print(f"  Confirmed {summary.get('CONFIRMED', 0)}  ·  "
+                  f"Pending {summary.get('PENDING', 0)}  ·  "
+                  f"Unconfirmed {summary.get('UNCONFIRMED', 0)}")
+            for row in r.get("Recipients") or []:
+                attempts = row.get("Attempts")
+                attempt_bit = f", attempts={attempts}" if attempts is not None else ""
+                user_status = row.get("User_Status")
+                status_bit = f", reported={user_status}" if user_status else ""
+                print(f"  - {row.get('Name')}: {row.get('Status')} "
+                      f"(alert v{row.get('Version')}{attempt_bit}{status_bit})")
+        return records
+
     # Helper functions to save client profile locally
     def save_profile(self):
         folder = os.path.dirname(self.profile_path)

@@ -25,26 +25,33 @@ from client.client_app import CENRSClient, PROFILE_DIR, load_profile
 from shared.constants import Category, Location, Severity, Status
 from shared.tcp import MAX_FILE_SIZE
 
-# ---------- look ----------
-CRIMSON = "#98002E"
-CRIMSON_DARK = "#7A0025"
-CRIMSON_SOFT = "#F5E1E7"
-CREAM = "#FCF8EF"
-CARD = "#FFFDF9"
-LINE = "#E8DED3"
-INK = "#321C24"
-MAUVE = "#936675"
-MUTED = "#7C6C70"
-GOLD = "#FFBF19"
-GOLD_SOFT = "#FFF1C7"
-GREEN = "#2F6B4F"
-GREEN_SOFT = "#E2EFE7"
+# ---------- look (modern web-app palette, Concordia maroon accent) ----------
+CRIMSON = "#912338"          # Concordia maroon
+CRIMSON_DARK = "#6F1A2A"
+CRIMSON_SOFT = "#F8E8EC"
+CREAM = "#F1F5F9"            # page canvas (cool gray)
+CARD = "#FFFFFF"
+LINE = "#E2E8F0"
+INK = "#0F172A"
+MAUVE = "#64748B"            # secondary label color
+MUTED = "#94A3B8"
+GOLD = "#F59E0B"
+GOLD_SOFT = "#FEF3C7"
+GREEN = "#059669"
+GREEN_SOFT = "#D1FAE5"
+INFO = "#2563EB"
+INFO_SOFT = "#DBEAFE"
+SIDEBAR = "#0F172A"
+SIDEBAR_MUTED = "#94A3B8"
+SIDEBAR_TEXT = "#E2E8F0"
+SIDEBAR_HOVER = "#1E293B"
+TOPBAR = "#FFFFFF"
 
 SEVERITY_STYLE = {  # stripe, badge background, badge text
-    "CRITICAL": (CRIMSON, CRIMSON, CREAM),
-    "WARNING": (GOLD, GOLD, INK),
-    "INFO": (MAUVE, CRIMSON_SOFT, CRIMSON_DARK),
-    "ALL_CLEAR": (GREEN, GREEN, CREAM),
+    "CRITICAL": (CRIMSON, CRIMSON, CARD),
+    "WARNING": (GOLD, GOLD_SOFT, "#92400E"),
+    "INFO": (INFO, INFO_SOFT, "#1E40AF"),
+    "ALL_CLEAR": (GREEN, GREEN_SOFT, "#065F46"),
 }
 
 LOCATIONS = [loc.value for loc in Location]
@@ -55,6 +62,8 @@ SEVERITIES = [sev.value for sev in Severity]
 STATUSES = [status.value for status in Status]
 PUBLISHER_ROLES = ("PUBLISHER", "BOTH")
 SUBSCRIBER_ROLES = ("SUBSCRIBER", "BOTH")
+APP_NAME = "Campus Emergency Notification and Response System"
+APP_TITLE = f"CENRS · {APP_NAME}"
 
 REPLY_TIMEOUT_MS = 4000
 ACTION_NAMES = {  # how requests are described to the user
@@ -81,18 +90,18 @@ class Fonts:
         families = {f.lower(): f for f in tkfont.families(root)}
         def pick(names, fallback):
             return next((families[n.lower()] for n in names if n.lower() in families), fallback)
-        sans = pick(("Arial", "Liberation Sans", "Helvetica Neue", "Helvetica", "Segoe UI", "DejaVu Sans"), "TkDefaultFont")
-        mono = pick(("Consolas", "DejaVu Sans Mono", "Liberation Mono", "Courier New", "Courier"), "TkFixedFont")
-        self.display = (sans, 30, "bold")
-        self.h1 = (sans, 22, "bold")
+        sans = pick(("Segoe UI", "Cascadia Sans", "SF Pro Text", "Helvetica Neue", "Arial", "DejaVu Sans"), "TkDefaultFont")
+        mono = pick(("Cascadia Mono", "Consolas", "SF Mono", "DejaVu Sans Mono", "Courier New"), "TkFixedFont")
+        self.display = (sans, 28, "bold")
+        self.h1 = (sans, 20, "bold")
         self.h2 = (sans, 14, "bold")
         self.title = (sans, 13, "bold")
         self.body = (sans, 11)
         self.body_bold = (sans, 11, "bold")
         self.small = (sans, 9)
         self.small_bold = (sans, 9, "bold")
-        self.eyebrow = (sans, 9, "bold")
-        self.wordmark = (sans, 16, "bold")
+        self.eyebrow = (sans, 8, "bold")
+        self.wordmark = (sans, 15, "bold")
         self.mono = (mono, 9)
 
 
@@ -158,32 +167,32 @@ class Chip(tk.Frame):
 
 
 def button(parent, text, command, kind="primary", fonts=None, **kw):
-    """Flat button. kind: primary (crimson), secondary (outlined Chip), quiet (text only), on_dark (on crimson)."""
+    """Flat button. kind: primary, secondary (outlined Chip), quiet (text only), on_dark (on rose/dark)."""
     if kind == "secondary":
-        return Chip(parent, text, command, fonts, bg=kw.get("bg"), font=fonts.body_bold,
+        return Chip(parent, text, command, fonts, bg=kw.get("bg") or CARD, font=fonts.body_bold,
+                    idle_border=LINE, idle_fg=INK, color=CRIMSON, text_on=CARD,
                     padx=kw.get("padx", 14), pady=kw.get("pady", 6))
     colors = {
-        "primary": (CRIMSON, CREAM, CRIMSON_DARK, CREAM),
+        "primary": (CRIMSON, CARD, CRIMSON_DARK, CARD),
         "secondary": (CARD, CRIMSON, CRIMSON_SOFT, CRIMSON_DARK),
         "quiet": (CREAM, MAUVE, CRIMSON_SOFT, CRIMSON_DARK),
-        "on_dark": (CRIMSON, CREAM, CRIMSON_DARK, GOLD),
+        "on_dark": (CRIMSON_DARK, CARD, "#5A1522", CARD),
     }[kind]
     bg, fg, active_bg, active_fg = colors
     options = dict(bg=bg, fg=fg, activebackground=active_bg, activeforeground=active_fg, relief="flat", bd=0,
-                   cursor="hand2", padx=14, pady=6, disabledforeground="#BFB5B1",
-                   highlightthickness=1 if kind == "secondary" else 0, highlightbackground=CRIMSON,
-                   font=fonts.body_bold if fonts else None)
+                   cursor="hand2", padx=14, pady=7, disabledforeground="#CBD5E1",
+                   highlightthickness=0, font=fonts.body_bold if fonts else None)
     options.update(kw)
     b = tk.Button(parent, text=text, command=command, **options)
     rest_bg, rest_fg = options["bg"], options["fg"]
-    hover_bg = {"primary": CRIMSON_DARK, "quiet": tint(CRIMSON, 0.9, rest_bg), "on_dark": CRIMSON_DARK}[kind]
+    hover_bg = {"primary": CRIMSON_DARK, "quiet": tint(CRIMSON, 0.92, rest_bg), "on_dark": "#5A1522"}[kind]
     b.bind("<Enter>", lambda e: b.configure(bg=hover_bg) if str(b["state"]) != "disabled" else None)
     b.bind("<Leave>", lambda e: b.configure(bg=rest_bg, fg=rest_fg))
     return b
 
 
 def badge(parent, text, bg, fg, fonts):
-    return tk.Label(parent, text=f" {text} ", bg=bg, fg=fg, font=fonts.small_bold, padx=4, pady=1)
+    return tk.Label(parent, text=f"  {text}  ", bg=bg, fg=fg, font=fonts.small_bold, padx=2, pady=2)
 
 
 class ScrollFrame(tk.Frame):
@@ -223,7 +232,7 @@ class Segmented(tk.Frame):
         self.command = command
         self.buttons = {}
         for v in values:
-            color, text_on = self.colors.get(v, (INK, CREAM))
+            color, text_on = self.colors.get(v, (INK, CARD))
             b = Chip(self, (labels or {}).get(v, v), lambda v=v: self.set(v), fonts, color=color, text_on=text_on,
                      idle_border=LINE, idle_fg=INK, padx=12, pady=6)
             b.pack(side="left", padx=(0, 6))
@@ -256,8 +265,8 @@ class LogHandler(logging.Handler):
         self.events.put(("log", self.format(record), record.levelno))
 
 
-SEVERITY_COLORS = {"CRITICAL": (CRIMSON, CREAM), "WARNING": (GOLD, INK), "INFO": (MAUVE, CREAM)}
-STATUS_COLORS = {"SAFE": (GREEN, CREAM), "NEED_HELP": (CRIMSON, CREAM), "LEFT_AREA": (MAUVE, CREAM)}
+SEVERITY_COLORS = {"CRITICAL": (CRIMSON, CARD), "WARNING": (GOLD, INK), "INFO": (INFO, CARD)}
+STATUS_COLORS = {"SAFE": (GREEN, CARD), "NEED_HELP": (CRIMSON, CARD), "LEFT_AREA": (INFO, CARD)}
 
 
 # ---------- the application ----------
@@ -271,6 +280,8 @@ class CENRSApp:
          "ALL works as a wildcard: ALL / FIRE covers a fire at any location."),
         ("publish", "Publish", "Publisher tools", "Raise an alert.",
          "Publish, update and close incidents. Subscribers get them right away."),
+        ("delivery", "Delivery", "CRITICAL delivery and ACK status", "Who got the alert.",
+         "Confirmed, pending and unconfirmed subscribers for your CRITICAL and ALL_CLEAR messages."),
         ("activity", "Activity", "Protocol log · UDP and TCP", "Every message, in order.",
          "What this client sent and received, as it happens."),
     ]
@@ -284,6 +295,8 @@ class CENRSApp:
         self.shown_alerts = set()            # (Incident_ID, Version) already in the feed
         self.alert_actions = {}              # Incident_ID -> action rows on feed cards (hidden on ALL_CLEAR)
         self.active_records = []
+        self.delivery_records = []           # DELIVERY_STAT payloads from GET_DELIVERY_STATS
+        self.delivery_filter_id = None       # optional Incident_ID filter for the Delivery page
         self.my_incidents = {}               # Incident_ID -> details of incidents published by this client
         self.my_statuses = {}                # Incident_ID -> the status this user last reported (SAFE, ...)
         self.status_chips = {}               # Incident_ID -> list of {status: Chip} rows showing that status
@@ -296,7 +309,7 @@ class CENRSApp:
         client.listeners.append(lambda msg, request: self.events.put(("msg", msg, request)))
         client.log.addHandler(LogHandler(self.events))
 
-        root.title("CENRS · Campus Emergency Notification")
+        root.title(APP_TITLE)
         root.configure(bg=CREAM)
         root.geometry("1180x780")
         root.minsize(980, 660)
@@ -322,20 +335,21 @@ class CENRSApp:
         style = ttk.Style(self.root)
         style.theme_use("clam")
         style.configure("TCombobox", fieldbackground=CARD, background=CARD, foreground=INK,
-                        bordercolor=LINE, lightcolor=CARD, darkcolor=CARD, arrowcolor=CRIMSON, padding=5)
-        style.map("TCombobox", fieldbackground=[("readonly", CARD)], bordercolor=[("focus", CRIMSON)])
+                        bordercolor=LINE, lightcolor=CARD, darkcolor=CARD, arrowcolor=MAUVE, padding=6)
+        style.map("TCombobox", fieldbackground=[("readonly", CARD)],
+                  bordercolor=[("focus", CRIMSON)], lightcolor=[("focus", CRIMSON)])
         for orient in ("Vertical", "Horizontal"):
-            style.configure(f"{orient}.TScrollbar", background=LINE, troughcolor=CREAM, bordercolor=CREAM,
-                            arrowcolor=MAUVE, lightcolor=LINE, darkcolor=LINE)
-        style.configure("Treeview", background=CARD, fieldbackground=CARD, foreground=INK, rowheight=30,
+            style.configure(f"{orient}.TScrollbar", background="#CBD5E1", troughcolor=CREAM, bordercolor=CREAM,
+                            arrowcolor=MAUVE, lightcolor="#CBD5E1", darkcolor="#CBD5E1")
+        style.configure("Treeview", background=CARD, fieldbackground=CARD, foreground=INK, rowheight=32,
                         bordercolor=LINE, font=self.fonts.body)
         style.configure("Treeview.Heading", background=CREAM, foreground=MAUVE, relief="flat",
-                        font=self.fonts.small_bold, bordercolor=LINE, padding=6)
+                        font=self.fonts.small_bold, bordercolor=LINE, padding=8)
         style.map("Treeview", background=[("selected", CRIMSON_SOFT)], foreground=[("selected", CRIMSON_DARK)])
         self.root.option_add("*TCombobox*Listbox.background", CARD)
         self.root.option_add("*TCombobox*Listbox.foreground", INK)
         self.root.option_add("*TCombobox*Listbox.selectBackground", CRIMSON)
-        self.root.option_add("*TCombobox*Listbox.selectForeground", CREAM)
+        self.root.option_add("*TCombobox*Listbox.selectForeground", CARD)
 
     def entry(self, parent, width=30, **kw):
         return tk.Entry(parent, width=width, bg=CARD, fg=INK, insertbackground=INK, relief="flat",
@@ -350,35 +364,41 @@ class CENRSApp:
         return self.label(parent, spaced(text), "eyebrow", MAUVE)
 
     def hero(self, parent, eyebrow, heading, subtitle):
-        box = tk.Frame(parent, bg=CREAM)
+        box = tk.Frame(parent, bg=parent["bg"])
         self.label(box, spaced(eyebrow), "eyebrow", MAUVE).pack(anchor="w")
         heading_label = self.label(box, heading, "display", INK)
-        heading_label.pack(anchor="w", pady=(4, 2))
+        heading_label.pack(anchor="w", pady=(6, 4))
         subtitle_label = self.label(box, subtitle, "body", MUTED)
         subtitle_label.pack(anchor="w")
         return box, heading_label, subtitle_label
 
     def _band(self, parent):
-        band = tk.Frame(parent, bg=CRIMSON, height=60)
-        band.pack(fill="x")
+        wrap = tk.Frame(parent, bg=LINE)
+        wrap.pack(fill="x")
+        band = tk.Frame(wrap, bg=TOPBAR, height=58)
+        band.pack(fill="x", pady=(0, 1))
         band.pack_propagate(False)
-        mark = tk.Frame(band, bg=CRIMSON)
-        mark.pack(side="left", padx=24)
-        tk.Label(mark, text="●", bg=CRIMSON, fg=GOLD, font=self.fonts.small).pack(side="left", padx=(0, 8))
-        tk.Label(mark, text="CENRS", bg=CRIMSON, fg=CREAM, font=self.fonts.wordmark).pack(side="left")
-        tk.Label(mark, text="  Campus Emergency Notification & Response", bg=CRIMSON, fg="#E7C3CE",
-                 font=self.fonts.small).pack(side="left", pady=(4, 0))
+        mark = tk.Frame(band, bg=TOPBAR)
+        mark.pack(side="left", padx=22)
+        logo = tk.Frame(mark, bg=CRIMSON, width=10, height=10)
+        logo.pack(side="left", padx=(0, 10))
+        logo.pack_propagate(False)
+        tk.Label(mark, text="CENRS", bg=TOPBAR, fg=INK, font=self.fonts.wordmark).pack(side="left")
+        tk.Label(mark, text=f"  {APP_NAME}", bg=TOPBAR, fg=MUTED,
+                 font=self.fonts.small).pack(side="left", pady=(3, 0))
         return band
 
     def _build_status_bar(self):
-        bar = tk.Frame(self.root, bg=CREAM, highlightthickness=1, highlightbackground=LINE, highlightcolor=LINE)
-        bar.pack(side="bottom", fill="x")
-        self.toast_label = tk.Label(bar, text="", bg=CREAM, fg=INK, font=self.fonts.small, anchor="w")
-        self.toast_label.pack(side="left", padx=16, pady=6)
-        self.conn_label = tk.Label(bar, text="", bg=CREAM, fg=MUTED, font=self.fonts.small)
-        self.conn_label.pack(side="right", padx=16)
+        wrap = tk.Frame(self.root, bg=LINE)
+        wrap.pack(side="bottom", fill="x")
+        bar = tk.Frame(wrap, bg=TOPBAR)
+        bar.pack(fill="x", pady=(1, 0))
+        self.toast_label = tk.Label(bar, text="", bg=TOPBAR, fg=INK, font=self.fonts.small, anchor="w")
+        self.toast_label.pack(side="left", padx=18, pady=8)
+        self.conn_label = tk.Label(bar, text="", bg=TOPBAR, fg=MUTED, font=self.fonts.small)
+        self.conn_label.pack(side="right", padx=18)
         self._update_conn_label()
-        return bar
+        return wrap
 
     def _update_conn_label(self):
         me = f"UDP {self.client.local_udp_port}"
@@ -387,7 +407,7 @@ class CENRSApp:
         self.conn_label.configure(text=f"Server {self.server_label}   ·   This client {me}")
 
     def toast(self, text, error=False):
-        self.toast_label.configure(text=("✕  " if error else "✓  ") + text, fg=CRIMSON if error else INK)
+        self.toast_label.configure(text=("✕  " if error else "✓  ") + text, fg=CRIMSON if error else GREEN)
         if self.toast_job:
             self.root.after_cancel(self.toast_job)
         self.toast_job = self.root.after(8000, lambda: self.toast_label.configure(text=""))
@@ -397,52 +417,60 @@ class CENRSApp:
         f = self.register_screen
         self._band(f)
         body = tk.Frame(f, bg=CREAM)
-        body.pack(fill="both", expand=True, padx=56, pady=40)
+        body.pack(fill="both", expand=True)
+        # Center the hero + form as one group (no giant empty middle gap).
+        tk.Frame(body, bg=CREAM).pack(side="left", expand=True, fill="both")
+        center = tk.Frame(body, bg=CREAM)
+        center.pack(side="left", padx=24, pady=40)
+        tk.Frame(body, bg=CREAM).pack(side="left", expand=True, fill="both")
 
-        left = tk.Frame(body, bg=CREAM)
-        left.pack(side="left", fill="both", expand=True, padx=(0, 40))
-        box, heading, _ = self.hero(left, "COEN 366 · Campus emergency notification", "Every alert counts.",
-                                    "One alert at a time. A safer campus, together.")
+        left = tk.Frame(center, bg=CREAM)
+        left.pack(side="left", anchor="n", padx=(0, 36))
+        box, heading, _ = self.hero(left, "COEN 366 · Campus Emergency Notification and Response System", "Stay informed, \nAct fast!",
+                                    "Real-time campus alerts with confirmed delivery for critical incidents.")
         box.pack(anchor="w")
         steps = tk.Frame(left, bg=CREAM)
         steps.pack(anchor="w", pady=(28, 0))
-        for n, text in enumerate(("Register with a name and a role.",
-                                  "Subscribe to the buildings and categories you care about.",
-                                  "Alerts arrive the moment they're published, and urgent ones are confirmed for you."), start=1):
+        for n, text in enumerate(("Register with a name and a role",
+                                  "Subscribe to buildings and disaster categories you care about",
+                                  "Get alerts instantly: critical alerts require acknowledgement"), start=1):
             row = tk.Frame(steps, bg=CREAM)
-            row.pack(anchor="w", pady=4)
-            tk.Label(row, text=str(n), bg=GOLD, fg=INK, font=self.fonts.small_bold, width=2).pack(side="left")
+            row.pack(anchor="w", pady=6)
+            num = tk.Label(row, text=f" {n} ", bg=CRIMSON_SOFT, fg=CRIMSON_DARK, font=self.fonts.small_bold)
+            num.pack(side="left")
             self.label(row, "  " + text, "body", INK).pack(side="left")
 
-        card = tk.Frame(body, bg=CARD, highlightthickness=1, highlightbackground=LINE, highlightcolor=LINE)
-        card.pack(side="right", anchor="n")
+        card = tk.Frame(center, bg=CARD, highlightthickness=1, highlightbackground=LINE, highlightcolor=LINE)
+        card.pack(side="left", anchor="n")
+        accent = tk.Frame(card, bg=CRIMSON, height=3)
+        accent.pack(fill="x")
         inner = tk.Frame(card, bg=CARD)
         inner.pack(padx=28, pady=24, fill="both")
         self.label(inner, "Register", "h1", INK).pack(anchor="w")
-        self.label(inner, "Join the campus alert network.", "small", MUTED).pack(anchor="w", pady=(0, 16))
+        self.label(inner, "Join the campus alert network.", "small", MUTED).pack(anchor="w", pady=(2, 16))
 
         self.field_label(inner, "Name").pack(anchor="w")
         self.reg_name = self.entry(inner, 34)
-        self.reg_name.pack(anchor="w", fill="x", pady=(4, 14), ipady=5)
+        self.reg_name.pack(anchor="w", fill="x", pady=(6, 14), ipady=7)
 
         self.field_label(inner, "Role").pack(anchor="w")
         self.reg_role = Segmented(inner, ["SUBSCRIBER", "PUBLISHER", "BOTH"], self.fonts,
-                                  colors={r: (CRIMSON, CREAM) for r in ("SUBSCRIBER", "PUBLISHER", "BOTH")},
+                                  colors={r: (CRIMSON, CARD) for r in ("SUBSCRIBER", "PUBLISHER", "BOTH")},
                                   command=lambda v: self._toggle_tcp_field())
-        self.reg_role.pack(anchor="w", pady=(4, 6))
-        self.reg_role_hint = self.label(inner, "", "small", MUTED, wraplength=330)
-        self.reg_role_hint.pack(anchor="w", pady=(0, 14))
+        self.reg_role.pack(anchor="w", pady=(6, 6))
+        self.reg_role_hint = self.label(inner, "", "small", MUTED, wraplength=320)
+        self.reg_role_hint.pack(anchor="w", pady=(0, 12))
 
         self.reg_tcp_label = self.field_label(inner, "File-sharing port")
         self.reg_tcp_label.pack(anchor="w")
-        self.reg_tcp = self.entry(inner, 12)
-        self.reg_tcp.pack(anchor="w", pady=(4, 4), ipady=5)
-        self.reg_tcp_hint = self.label(inner, "", "small", MUTED)
+        self.reg_tcp = self.entry(inner, 28)
+        self.reg_tcp.pack(anchor="w", fill="x", pady=(6, 4), ipady=7)
+        self.reg_tcp_hint = self.label(inner, "", "small", MUTED, wraplength=320)
         self.reg_tcp_hint.pack(anchor="w", pady=(0, 16))
 
         self.reg_error = self.label(inner, "", "small_bold", CRIMSON, wraplength=320)
         self.reg_error.pack(anchor="w", pady=(0, 8))
-        self.reg_button = button(inner, "Register  →", self.do_register, fonts=self.fonts, pady=9)
+        self.reg_button = button(inner, "Register  →", self.do_register, fonts=self.fonts, pady=10)
         self.reg_button.pack(anchor="w", fill="x")
         self.reg_name.bind("<Return>", lambda e: self.do_register())
         self._toggle_tcp_field()
@@ -454,13 +482,25 @@ class CENRSApp:
         "BOTH": "Do both: publish incidents and receive alerts yourself.",
     }
 
+    def _default_file_port(self):
+        """A free-ish port for attachments - never the Emergency Server's TCP port."""
+        server_tcp = self.client.server_tcp_addr[1]
+        suggested = self.client.local_udp_port + 1000
+        if not (1024 <= suggested <= 65535) or suggested == server_tcp:
+            suggested = 7001 if server_tcp != 7001 else 7002
+        return suggested
+
     def _toggle_tcp_field(self):
         self.reg_role_hint.configure(text=self.ROLE_HINTS.get(self.reg_role.get(), ""))
         needs_tcp = self.reg_role.get() in PUBLISHER_ROLES
         self.reg_tcp.configure(state="normal" if needs_tcp else "disabled",
                                disabledbackground=CREAM)
-        self.reg_tcp_hint.configure(text="Publishers share attachments on this port (1024 to 65535)." if needs_tcp
-                                    else "Only publishers need a file-sharing port.")
+        if needs_tcp and not self.reg_tcp.get().strip():
+            self.reg_tcp.insert(0, str(self._default_file_port()))
+        server_tcp = self.client.server_tcp_addr[1]
+        self.reg_tcp_hint.configure(
+            text=f"Publishers share attachments on this port (1024–65535). Do not use {server_tcp} as that is the server port."
+            if needs_tcp else "Only publishers need a file-sharing port.")
 
     def do_register(self):
         name = self.reg_name.get().strip()
@@ -476,6 +516,17 @@ class CENRSApp:
             except ValueError:
                 self.reg_error.configure(text="The file-sharing port must be a number from 1024 to 65535.")
                 return
+            server_tcp = self.client.server_tcp_addr[1]
+            if not (1024 <= tcp_port <= 65535):
+                self.reg_error.configure(text="The file-sharing port must be a number from 1024 to 65535.")
+                return
+            if tcp_port == server_tcp:
+                self.reg_error.configure(
+                    text=f"Port {tcp_port} is the Emergency Server. Use another port (e.g. {self._default_file_port()}).")
+                return
+            if tcp_port == self.client.local_udp_port:
+                self.reg_error.configure(text="Use a different port than this client's UDP port.")
+                return
         self.reg_button.configure(text="Waiting for the server…", state="disabled")
         self.send_request("REGISTER", self.client.register, name, role, tcp_port)
 
@@ -489,39 +540,39 @@ class CENRSApp:
     def _build_dashboard(self):
         d = self.dashboard
         band = self._band(d)
-        right = tk.Frame(band, bg=CRIMSON)
+        right = tk.Frame(band, bg=TOPBAR)
         right.pack(side="right", padx=20)
-        self.user_label = tk.Label(right, text="", bg=CRIMSON, fg=CREAM, font=self.fonts.body_bold)
-        self.user_label.pack(side="left", padx=(0, 6))
-        self.role_badge = tk.Label(right, text="", bg=GOLD, fg=INK, font=self.fonts.small_bold, padx=6)
-        self.role_badge.pack(side="left", padx=(0, 16))
-        button(right, "Deregister", self.do_deregister, "on_dark", self.fonts, padx=10, pady=4).pack(side="left")
+        self.user_label = tk.Label(right, text="", bg=TOPBAR, fg=INK, font=self.fonts.body_bold)
+        self.user_label.pack(side="left", padx=(0, 8))
+        self.role_badge = tk.Label(right, text="", bg=CRIMSON_SOFT, fg=CRIMSON_DARK, font=self.fonts.small_bold, padx=8, pady=2)
+        self.role_badge.pack(side="left", padx=(0, 14))
+        button(right, "Deregister", self.do_deregister, "secondary", self.fonts, padx=12, pady=4).pack(side="left")
 
         self.banner = tk.Frame(d, bg=CRIMSON)
-        self.banner_text = tk.Label(self.banner, text="", bg=CRIMSON, fg=CREAM, font=self.fonts.body_bold, anchor="w")
-        self.banner_text.pack(side="left", padx=24, pady=8, fill="x", expand=True)
+        self.banner_text = tk.Label(self.banner, text="", bg=CRIMSON, fg=CARD, font=self.fonts.body_bold, anchor="w")
+        self.banner_text.pack(side="left", padx=24, pady=10, fill="x", expand=True)
         button(self.banner, "View", lambda: (self.show_page("feed"), self.banner.pack_forget()), "on_dark",
-               self.fonts, padx=10, pady=2).pack(side="right", padx=(0, 8))
-        button(self.banner, "✕", self.banner.pack_forget, "on_dark", self.fonts, padx=8, pady=2).pack(side="right")
+               self.fonts, padx=12, pady=3).pack(side="right", padx=(0, 8))
+        button(self.banner, "✕", self.banner.pack_forget, "on_dark", self.fonts, padx=10, pady=3).pack(side="right")
 
         main = tk.Frame(d, bg=CREAM)
         main.pack(fill="both", expand=True)
         self.main_area = main
-        nav = tk.Frame(main, bg=CREAM, width=210, highlightthickness=0)
+        nav = tk.Frame(main, bg=SIDEBAR, width=260, highlightthickness=0)
         nav.pack(side="left", fill="y")
         nav.pack_propagate(False)
-        tk.Frame(main, bg=LINE, width=1).pack(side="left", fill="y")
         self.nav_items = {}
-        tk.Frame(nav, bg=CREAM, height=24).pack()
+        tk.Label(nav, text=spaced("Navigate"), bg=SIDEBAR, fg=SIDEBAR_MUTED,
+                 font=self.fonts.eyebrow, anchor="w", padx=22).pack(fill="x", pady=(22, 10))
         for key, text, *_ in self.PAGES:
-            item = tk.Frame(nav, bg=CREAM, cursor="hand2")
-            item.pack(fill="x")
-            bar = tk.Frame(item, bg=CREAM, width=4)
-            bar.pack(side="left", fill="y")
-            lbl = tk.Label(item, text=text, bg=CREAM, fg=INK, font=self.fonts.body, anchor="w", padx=20, pady=10)
+            item = tk.Frame(nav, bg=SIDEBAR, cursor="hand2")
+            item.pack(fill="x", padx=12, pady=2)
+            bar = tk.Frame(item, bg=SIDEBAR, width=3)
+            bar.pack(side="left", fill="y", pady=6)
+            lbl = tk.Label(item, text=text, bg=SIDEBAR, fg=SIDEBAR_TEXT, font=self.fonts.body, anchor="w", padx=14, pady=12)
             lbl.pack(side="left", fill="x", expand=True)
-            count = tk.Label(item, text="", bg=CREAM, fg=INK, font=self.fonts.small_bold)
-            count.pack(side="right", padx=16)
+            count = tk.Label(item, text="", bg=SIDEBAR, fg=CARD, font=self.fonts.small_bold)
+            count.pack(side="right", padx=14)
             for w in (item, lbl, count):
                 w.bind("<Button-1>", lambda e, k=key: self.show_page(k))
             item.bind("<Enter>", lambda e, k=key: self._hover_nav(k, True))
@@ -542,6 +593,7 @@ class CENRSApp:
         self._build_active(self.pages["active"][1])
         self._build_subs(self.pages["subs"][1])
         self._build_publish(self.pages["publish"][1])
+        self._build_delivery(self.pages["delivery"][1])
         self._build_activity(self.pages["activity"][1])
 
     def show_dashboard(self):
@@ -551,11 +603,11 @@ class CENRSApp:
         self.role_badge.configure(text=self.client.role)
         # Live alerts, Active incidents and Subscriptions are for SUBSCRIBER and BOTH: the server refuses a
         # PUBLISHER's subscriptions, never sends it alerts, and lists active incidents by subscription.
-        # Publish and Activity are for PUBLISHER and BOTH.
+        # Publish, Delivery and Activity are for PUBLISHER and BOTH.
         role = self.client.role
         pages = [key for key, *_ in self.PAGES
                  if (key not in ("feed", "active", "subs") or role in SUBSCRIBER_ROLES)
-                 and (key not in ("publish", "activity") or role in PUBLISHER_ROLES)]
+                 and (key not in ("publish", "delivery", "activity") or role in PUBLISHER_ROLES)]
         for key, (item, *_) in self.nav_items.items():
             item.pack_forget()
         for key in pages:
@@ -577,39 +629,48 @@ class CENRSApp:
         self.pages[key][0].pack(fill="both", expand=True)
         for k, (item, bar, lbl, count) in self.nav_items.items():
             on = k == key
-            for w in (item, lbl, count):
-                w.configure(bg=CRIMSON_SOFT if on else CREAM)
-            bar.configure(bg=CRIMSON if on else CREAM)
-            lbl.configure(font=self.fonts.body_bold if on else self.fonts.body, fg=CRIMSON_DARK if on else INK)
+            bg = SIDEBAR_HOVER if on else SIDEBAR
+            for w in (item, lbl):
+                w.configure(bg=bg)
+            if not (k == "feed" and self.unread):
+                count.configure(bg=bg, fg=SIDEBAR_TEXT)
+            bar.configure(bg=CRIMSON if on else SIDEBAR)
+            lbl.configure(font=self.fonts.body_bold if on else self.fonts.body,
+                          fg=CARD if on else SIDEBAR_TEXT)
         if key == "feed":
             self.unread = 0
             self._paint_unread()
         if key == "active":
             self.refresh_active()
+        if key == "delivery":
+            self.refresh_delivery()
 
     def _hover_nav(self, key, on):
         if key == self.page:
             return
         item, bar, lbl, count = self.nav_items[key]
-        bg = tint(CRIMSON, 0.94, CREAM) if on else CREAM
+        bg = SIDEBAR_HOVER if on else SIDEBAR
         for w in (item, lbl):
             w.configure(bg=bg)
         if not (key == "feed" and self.unread):
             count.configure(bg=bg)
-        bar.configure(bg=LINE if on else CREAM)
+        bar.configure(bg=SIDEBAR_MUTED if on else SIDEBAR)
 
     def _paint_unread(self):
         item, bar, lbl, count = self.nav_items["feed"]
-        count.configure(text=f" {self.unread} " if self.unread else "", bg=GOLD if self.unread else lbl["bg"])
-        title = "CENRS · Campus Emergency Notification"
-        self.root.title(f"({self.unread}) {title}" if self.unread else title)
+        if self.unread:
+            count.configure(text=f" {self.unread} ", bg=CRIMSON, fg=CARD)
+        else:
+            count.configure(text="", bg=lbl["bg"], fg=SIDEBAR_TEXT)
+        self.root.title(f"({self.unread}) {APP_TITLE}" if self.unread else APP_TITLE)
 
     # ----- live alert feed -----
     def _build_feed(self, body):
         top = tk.Frame(body, bg=CREAM)
         top.pack(fill="x", pady=(0, 10))
         self.feed_filter_bar = Segmented(top, ["ALL", "CRITICAL", "WARNING", "INFO", "ALL_CLEAR"], self.fonts,
-                                         value="ALL", colors={"ALL": (INK, CREAM), **SEVERITY_COLORS, "ALL_CLEAR": (GREEN, CREAM)},
+                                         value="ALL",
+                                         colors={"ALL": (INK, CARD), **SEVERITY_COLORS, "ALL_CLEAR": (GREEN, CARD)},
                                          labels={"ALL": "All", "CRITICAL": "Critical", "WARNING": "Warning",
                                                  "INFO": "Info", "ALL_CLEAR": "All clear"},
                                          command=self.set_feed_filter)
@@ -670,9 +731,9 @@ class CENRSApp:
 
         card = tk.Frame(self.feed.inner, bg=CARD, highlightthickness=1, highlightbackground=LINE, highlightcolor=LINE)
         self.feed_cards.insert(0, (card, kind))
-        tk.Frame(card, bg=stripe, width=6).pack(side="left", fill="y")
+        tk.Frame(card, bg=stripe, width=4).pack(side="left", fill="y")
         inner = tk.Frame(card, bg=CARD)
-        inner.pack(side="left", fill="both", expand=True, padx=18, pady=14)
+        inner.pack(side="left", fill="both", expand=True, padx=20, pady=16)
 
         head = tk.Frame(inner, bg=CARD)
         head.pack(fill="x")
@@ -775,13 +836,17 @@ class CENRSApp:
         self.active_info.pack(side="left", padx=12)
 
         cols = ("id", "ver", "sev", "where", "title", "file")
+        headers = ("INCIDENT", "VER", "SEVERITY", "LOCATION · CATEGORY", "TITLE", "ATTACHMENT")
+        widths = (100, 70, 100, 170, 260, 150)
+        mins = (90, 60, 90, 140, 160, 120)
         frame = tk.Frame(body, bg=CARD, highlightthickness=1, highlightbackground=LINE, highlightcolor=LINE)
         frame.pack(fill="both", expand=True)
         self.active_table = ttk.Treeview(frame, columns=cols, show="headings", selectmode="browse", height=8)
-        for col, text, width in zip(cols, ("INCIDENT", "VER", "SEVERITY", "LOCATION · CATEGORY", "TITLE", "ATTACHMENT"),
-                                    (90, 50, 100, 170, 300, 140)):
+        for col, text, width, minw in zip(cols, headers, widths, mins):
             self.active_table.heading(col, text=text, anchor="w")
-            self.active_table.column(col, width=width, anchor="w", stretch=col == "title")
+            # Share stretch so ATTACHMENT is not clipped far away from the other columns
+            self.active_table.column(col, width=width, minwidth=minw, anchor="w",
+                                     stretch=col in ("where", "title", "file"))
         self.active_table.tag_configure("CRITICAL", foreground=CRIMSON)
         self.active_table.pack(fill="both", expand=True, padx=1, pady=1)
         self.active_table.bind("<<TreeviewSelect>>", lambda e: self.show_active_detail())
@@ -807,7 +872,7 @@ class CENRSApp:
         selected = self.active_table.selection()
         self.active_table.delete(*self.active_table.get_children())
         for r in records:
-            attachment = r.get("Attachment") if r.get("Attachment") != "NONE" else "—"
+            attachment = r.get("Attachment") if r.get("Attachment") != "NONE" else "-"
             self.active_table.insert("", "end", iid=r["Incident_ID"], tags=(r.get("Severity"),), values=(
                 r["Incident_ID"], r.get("Version"), r.get("Severity"),
                 f"{r.get('Location')} · {r.get('Category')}", r.get("Title"), attachment))
@@ -834,7 +899,7 @@ class CENRSApp:
         card = tk.Frame(self.active_detail, bg=CARD, highlightthickness=1, highlightbackground=LINE, highlightcolor=LINE)
         card.pack(fill="x")
         stripe = SEVERITY_STYLE.get(record.get("Severity"), SEVERITY_STYLE["INFO"])[0]
-        tk.Frame(card, bg=stripe, width=6).pack(side="left", fill="y")
+        tk.Frame(card, bg=stripe, width=4).pack(side="left", fill="y")
         inner = tk.Frame(card, bg=CARD)
         inner.pack(side="left", fill="both", expand=True, padx=18, pady=14)
         self.label(inner, f"{record['Incident_ID']}  ·  version {record.get('Version')}  ·  {record.get('Status')}",
@@ -1027,7 +1092,7 @@ class CENRSApp:
             card = tk.Frame(self.mine.inner, bg=CARD, highlightthickness=1, highlightbackground=LINE, highlightcolor=LINE)
             card.pack(fill="x", pady=(0, 10))
             stripe = LINE if closed else SEVERITY_STYLE[inc["severity"]][0]
-            tk.Frame(card, bg=stripe, width=6).pack(side="left", fill="y")
+            tk.Frame(card, bg=stripe, width=4).pack(side="left", fill="y")
             inner = tk.Frame(card, bg=CARD)
             inner.pack(side="left", fill="both", expand=True, padx=14, pady=10)
             head = tk.Frame(inner, bg=CARD)
@@ -1042,9 +1107,11 @@ class CENRSApp:
             self.label(inner, inc["title"], "body_bold", MUTED if closed else INK).pack(anchor="w", pady=(6, 0))
             if inc.get("attachment", "NONE") != "NONE":
                 self.label(inner, f"Attachment: {inc['attachment']}", "small", MUTED).pack(anchor="w")
+            actions = tk.Frame(inner, bg=CARD)
+            actions.pack(anchor="w", pady=(8, 0))
+            button(actions, "Delivery", lambda i=incident_id: self.open_delivery(i), "secondary", self.fonts,
+                   padx=10, pady=2).pack(side="left", padx=(0, 6))
             if not closed:
-                actions = tk.Frame(inner, bg=CARD)
-                actions.pack(anchor="w", pady=(8, 0))
                 button(actions, "Update", lambda i=incident_id: self.open_update(i), "secondary", self.fonts,
                        padx=10, pady=2).pack(side="left", padx=(0, 6))
                 button(actions, "Close incident", lambda i=incident_id: self.open_close(i), "quiet", self.fonts,
@@ -1152,6 +1219,151 @@ class CENRSApp:
                 self.my_incidents = json.load(f)
         except (OSError, ValueError):
             self.my_incidents = {}
+
+    # ----- delivery stats (only for publishers) -----
+    def _build_delivery(self, body):
+        top = tk.Frame(body, bg=CREAM)
+        top.pack(fill="x", pady=(0, 10))
+        button(top, "↻  Refresh", self.refresh_delivery, "secondary", self.fonts, padx=12, pady=4).pack(side="left")
+        button(top, "Show all", self.clear_delivery_filter, "quiet", self.fonts, padx=10, pady=4).pack(side="left", padx=(8, 0))
+        self.delivery_info = self.label(top, "", "small", MUTED)
+        self.delivery_info.pack(side="left", padx=12)
+
+        cols = ("id", "ver", "sev", "confirmed", "pending", "unconfirmed", "title")
+        headers = ("INCIDENT", "VER", "SEVERITY", "CONFIRMED", "PENDING", "UNCONFIRMED", "TITLE")
+        widths = (90, 55, 95, 95, 85, 110, 260)
+        frame = tk.Frame(body, bg=CARD, highlightthickness=1, highlightbackground=LINE, highlightcolor=LINE)
+        frame.pack(fill="both", expand=True)
+        self.delivery_table = ttk.Treeview(frame, columns=cols, show="headings", selectmode="browse", height=7)
+        for col, text, width in zip(cols, headers, widths):
+            self.delivery_table.heading(col, text=text, anchor="w")
+            self.delivery_table.column(col, width=width, minwidth=50, anchor="w",
+                                       stretch=col in ("title",))
+        self.delivery_table.tag_configure("CRITICAL", foreground=CRIMSON)
+        self.delivery_table.tag_configure("has_unconfirmed", foreground=CRIMSON_DARK)
+        self.delivery_table.pack(fill="both", expand=True, padx=1, pady=1)
+        self.delivery_table.bind("<<TreeviewSelect>>", lambda e: self.show_delivery_detail())
+
+        self.delivery_detail = tk.Frame(body, bg=CREAM)
+        self.delivery_detail.pack(fill="x", pady=(14, 0))
+
+    def open_delivery(self, incident_id):
+        self.delivery_filter_id = incident_id
+        self.show_page("delivery")
+
+    def clear_delivery_filter(self):
+        self.delivery_filter_id = None
+        self.refresh_delivery()
+
+    def refresh_delivery(self):
+        if self.client.name is None:
+            return
+        label = f"Loading delivery for {self.delivery_filter_id}…" if self.delivery_filter_id else "Loading delivery stats…"
+        self.delivery_info.configure(text=label)
+        incident_id = self.delivery_filter_id
+
+        def work():
+            records = self.client.get_delivery_stats(incident_id)
+            self.events.put(("delivery", records))
+        threading.Thread(target=work, daemon=True).start()
+
+    def on_delivery(self, records):
+        if records is None:
+            self.delivery_info.configure(text="Could not reach the server, or the request was denied.")
+            return
+        self.delivery_records = records
+        self.delivery_table.delete(*self.delivery_table.get_children())
+        for r in records:
+            summary = r.get("Summary") or {}
+            tags = (r.get("Severity"),)
+            if summary.get("UNCONFIRMED"):
+                tags = ("has_unconfirmed",)
+            self.delivery_table.insert("", "end", iid=r["Incident_ID"], tags=tags, values=(
+                r.get("Incident_ID"),
+                r.get("Version"),
+                r.get("Severity"),
+                summary.get("CONFIRMED", 0),
+                summary.get("PENDING", 0),
+                summary.get("UNCONFIRMED", 0),
+                r.get("Title") or "",
+            ))
+        if self.delivery_filter_id:
+            self.delivery_info.configure(text=f"Showing {self.delivery_filter_id} · {len(records)} record(s)")
+        else:
+            self.delivery_info.configure(text=f"{len(records)} incident(s) · CRITICAL / ALL_CLEAR ACK status")
+        if records:
+            first = records[0]["Incident_ID"]
+            if self.delivery_filter_id and self.delivery_filter_id in self.delivery_table.get_children():
+                self.delivery_table.selection_set(self.delivery_filter_id)
+            else:
+                self.delivery_table.selection_set(first)
+            self.show_delivery_detail()
+        else:
+            for child in self.delivery_detail.winfo_children():
+                child.destroy()
+            self.label(self.delivery_detail,
+                       "No incidents yet. Publish a CRITICAL alert, then refresh to see who confirmed it.",
+                       "body", MUTED, wraplength=640).pack(anchor="w")
+
+    def show_delivery_detail(self):
+        for child in self.delivery_detail.winfo_children():
+            child.destroy()
+        selected = self.delivery_table.selection()
+        if not selected:
+            return
+        incident_id = selected[0]
+        record = next((r for r in self.delivery_records if r.get("Incident_ID") == incident_id), None)
+        if record is None:
+            return
+
+        summary = record.get("Summary") or {}
+        head = tk.Frame(self.delivery_detail, bg=CREAM)
+        head.pack(fill="x")
+        self.label(head, f"{incident_id}  ·  v{record.get('Version')}  ·  "
+                         f"{record.get('Location')} / {record.get('Category')}  ·  {record.get('Status')}",
+                   "body_bold", INK).pack(anchor="w")
+        self.label(head, record.get("Title") or "", "body", MUTED).pack(anchor="w", pady=(2, 8))
+
+        chips = tk.Frame(head, bg=CREAM)
+        chips.pack(anchor="w", pady=(0, 10))
+        for label, key, bg, fg in (
+            ("Confirmed", "CONFIRMED", GREEN_SOFT, "#065F46"),
+            ("Pending", "PENDING", GOLD_SOFT, "#92400E"),
+            ("Unconfirmed", "UNCONFIRMED", CRIMSON_SOFT, CRIMSON_DARK),
+        ):
+            badge(chips, f"{label}  {summary.get(key, 0)}", bg, fg, self.fonts).pack(side="left", padx=(0, 8))
+
+        recipients = record.get("Recipients") or []
+        if not recipients:
+            self.label(self.delivery_detail,
+                       "No ACK tracking for this incident yet (INFO / WARNING alerts do not require ALERT_ACK).",
+                       "body", MUTED, wraplength=640).pack(anchor="w")
+            return
+
+        cols = ("name", "status", "ver", "attempts", "user_status")
+        headers = ("SUBSCRIBER", "DELIVERY", "ALERT VER", "ATTEMPTS", "REPORTED STATUS")
+        widths = (140, 120, 90, 90, 150)
+        table_frame = tk.Frame(self.delivery_detail, bg=CARD, highlightthickness=1,
+                               highlightbackground=LINE, highlightcolor=LINE)
+        table_frame.pack(fill="x")
+        table = ttk.Treeview(table_frame, columns=cols, show="headings", height=min(8, max(3, len(recipients))))
+        for col, text, width in zip(cols, headers, widths):
+            table.heading(col, text=text, anchor="w")
+            table.column(col, width=width, minwidth=60, anchor="w", stretch=col == "name")
+        table.tag_configure("CONFIRMED", foreground=GREEN)
+        table.tag_configure("PENDING", foreground="#92400E")
+        table.tag_configure("UNCONFIRMED", foreground=CRIMSON)
+        table.pack(fill="x", padx=1, pady=1)
+        for row in recipients:
+            attempts = row.get("Attempts")
+            user_status = row.get("User_Status") or "-"
+            table.insert("", "end", tags=(row.get("Status"),), values=(
+                row.get("Name"),
+                row.get("Status"),
+                row.get("Version"),
+                attempts if attempts is not None else "-",
+                user_status,
+            ))
 
     # ----- activity log -----
     def _build_activity(self, body):

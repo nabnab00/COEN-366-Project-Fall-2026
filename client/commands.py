@@ -16,6 +16,7 @@ def run_menu_commands(client):
             "9) Status Report\n"
             "10) Get Active Alerts\n"
             "11) Download Attachment File\n"
+            "12) See Delivery Stats (Publisher Only)\n"
             "q) Quit"
         )
         choice = input("> ").strip().lower()
@@ -69,6 +70,9 @@ def run_menu_commands(client):
             incident_id = input("Incident ID: ")
             file_name = input("File Name: ")
             client.download_attachment(incident_id.strip().upper(), file_name.strip())
+        elif choice == "12":
+            incident_id = input("Incident ID (optional): ").strip()
+            client.get_delivery_stats(incident_id or None)
         elif choice == "q":
             break
         else:
