@@ -1,4 +1,4 @@
-import contextlib, io, json, logging, os, socket, subprocess, sys, tempfile, time, unittest
+import contextlib, io, json, logging, os, socket, subprocess, sys, tempfile, time, unittest, threading
 from shared.protocol import ProtocolMessage
 from server.emergency_server import EmergencyServer
 from client.client_app import CENRSClient
@@ -43,16 +43,27 @@ class TestClientProfileReload(unittest.TestCase):
 
 
 class TestHandlerCrash(unittest.TestCase):
-    """if a handler crashes, the client gets a Server_Error denial instead of no reply."""
+    """if a handler crashes before any reply, the client gets a Server_Error denial.
+    If ALERT_ACCEPTED (etc.) was already sent, distribution is the server's problem, so second denial is not sent."""
 
-    def handle(self, msg_type):
-        server = EmergencyServer.__new__(EmergencyServer) # no socket or state file needed
+    def make_server(self, dispatch):
+        server = EmergencyServer.__new__(EmergencyServer)  # no socket or state file needed
         server.log = logging.getLogger("test_handler_crash")
         server.log.disabled = True # the crash traceback is expected, keep the test output clean
         server.drop_rate = 0.0
-        server.dispatch = lambda msg, addr: 1 / 0
+        server._handle_context = threading.local()
+        server.dispatch = dispatch
         sent = []
-        server.send_response = lambda addr, msg_type, rq, payload: sent.append((msg_type, rq, payload))
+
+        def send_response(addr, msg_type, rq, payload=None):
+            server._mark_request_replied(addr, rq)
+            sent.append((msg_type, rq, payload))
+
+        server.send_response = send_response
+        return server, sent
+
+    def handle(self, msg_type):
+        server, sent = self.make_server(lambda msg, addr: 1 / 0)
         server.handle_client(ProtocolMessage.encode(msg_type, 7, {}), ("127.0.0.1", 6000))
         return sent
 
@@ -61,6 +72,16 @@ class TestHandlerCrash(unittest.TestCase):
 
     def test_crash_on_alert_ack_sends_nothing(self):
         self.assertEqual(self.handle("ALERT_ACK"), [])
+
+    def test_crash_after_success_reply_sends_no_denial(self):
+        """If PUBLISH_ALERT already sent ALERT_ACCEPTED, a crash while distributing must not send a second denial."""
+        def dispatch(msg, addr):
+            server.send_response(addr, "ALERT_ACCEPTED", msg["rq"], {"Incident_ID": "INC001"})
+            raise RuntimeError("distribute failed after accept")
+
+        server, sent = self.make_server(dispatch)
+        server.handle_client(ProtocolMessage.encode("PUBLISH_ALERT", 7, {}), ("127.0.0.1", 6000))
+        self.assertEqual(sent, [("ALERT_ACCEPTED", 7, {"Incident_ID": "INC001"})])
 
 
 class TestMalformedDatagram(ServerTestCase):

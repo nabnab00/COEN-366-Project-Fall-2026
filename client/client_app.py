@@ -15,13 +15,14 @@ PROFILE_DIR = "profiles/" # where each client saves its profile, and loads it on
 
 class CENRSClient:
 
-    def __init__(self, server_host='127.0.0.1', server_port=5000, local_port=0, profile_path="client_profile.json", server_tcp_port=None):
+    def __init__(self, server_host='127.0.0.1', server_port=5000, local_port=0, profile_path="client_profile.json", server_tcp_port=None, file_error=None):
         self.server_addr = (server_host, server_port)
         self.server_tcp_addr = (server_host, server_port if server_tcp_port is None else server_tcp_port)
         self.profile_path = PROFILE_DIR + profile_path
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.peer_file_server = None
         self.tcp_port = 0
+        self.file_error = file_error      # None, "corrupt" or "incomplete": passed to the publisher's file server
 
         try:
             self.sock.bind(('', local_port))
@@ -588,10 +589,7 @@ class CENRSClient:
                 print("You must register first.")
                 return
 
-            if self.role not in ("PUBLISHER", "BOTH"):
-                print("You must be a publisher to publish alerts.")
-                return
-
+            # the role is checked by the server (ALERT_DENIED Unauthorized_Role), so the denial is visible in the logs
             self.send_message("PUBLISH_ALERT", {
                 "Category": category.strip().upper(),
                 "Location": location.strip().upper(),
@@ -606,10 +604,7 @@ class CENRSClient:
             print("You must register first.")
             return
 
-        if self.role not in ("PUBLISHER", "BOTH"):
-            print("You must be a publisher to update alerts.")
-            return
-
+        # the role is checked by the server (ALERT_DENIED Unauthorized_Role), so the denial is visible in the logs
         self.send_message("UPDATE_ALERT", {
             "Incident_ID":incident_id.strip().upper() ,
             "Severity": severity.strip().upper(),
@@ -622,10 +617,7 @@ class CENRSClient:
             print('You must register first')
             return
 
-        if self.role not in ("PUBLISHER", "BOTH"):
-            print("You must be a publisher to close alerts.")
-            return
-
+        # the role is checked by the server (ALERT_DENIED Unauthorized_Role), so the denial is visible in the logs
         self.send_message("CLOSE_ALERT", {
             "Incident_ID":incident_id.strip().upper(),
             "Reason": reason.strip()
@@ -636,10 +628,7 @@ class CENRSClient:
             print('You must register first')
             return
         
-        if self.role not in ("SUBSCRIBER", "BOTH"):
-            print("You must be a subscriber to send status reports.")
-            return
-
+        # the role is checked by the server (STATUS_REJECTED Unauthorized_Role), so the denial is visible in the logs
         self.send_message("STATUS_REPORT", {
             "Incident_ID": incident_id.strip().upper(),
             "Name": self.name.strip(),
@@ -654,7 +643,7 @@ class CENRSClient:
         if self.peer_file_server:
             self.peer_file_server.stop()
             self.peer_file_server = None
-        self.peer_file_server = PeerFileServer(self.tcp_port, log=self.log)
+        self.peer_file_server = PeerFileServer(self.tcp_port, log=self.log, file_error=self.file_error)
         self.peer_file_server.start()
         # after a restart, incident_files is empty, so restore them from profile
         for incident_id, filename in self.authorized_attachments.items():
@@ -755,6 +744,8 @@ if __name__ == "__main__":
     parser.add_argument("local_port", nargs="?", type=int, default=None, help="this client's UDP port (1024-65535, not 5000)")
     parser.add_argument("--server-port", type=int, default=5000, help="Emergency server UDP port (default: 5000)")
     parser.add_argument("--server-tcp-port", type=int, default=None, help="Emergency server TCP port (default: same as --server-port)")
+    parser.add_argument("--simulate-file-error", choices=["corrupt", "incomplete"], default=None,
+                        help="publisher only: send attachments with one byte changed, or only half of them, to show checksum and incomplete-transfer handling")
     args = parser.parse_args()
 
     if args.local_port is None:
@@ -768,7 +759,8 @@ if __name__ == "__main__":
         profile_path = f"{local_port}.json"
         profile = load_profile(PROFILE_DIR + profile_path)
 
-    client = CENRSClient(server_port=args.server_port, local_port=local_port, profile_path=profile_path, server_tcp_port=args.server_tcp_port)
+    client = CENRSClient(server_port=args.server_port, local_port=local_port, profile_path=profile_path,
+                         server_tcp_port=args.server_tcp_port, file_error=args.simulate_file_error)
     if profile is not None:
         client.name = profile["name"]
         client.role = profile["role"]

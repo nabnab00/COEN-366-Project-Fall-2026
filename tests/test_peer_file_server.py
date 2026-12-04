@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 from client.peer_file_server import PeerFileServer
-from shared.tcp import TCPConnection
+from shared.tcp import TCPConnection, ConnectionClosedError
 
 
 class TestPeerFileServer(unittest.TestCase):
@@ -130,6 +130,39 @@ class TestPeerFileServer(unittest.TestCase):
         reply = tcp.recv_message()
         self.assertEqual(reply["type"], "ATTACH_ERROR")
         self.assertEqual(reply["data"]["Reason"], "Invalid_Request")
+
+
+    def start_simulating(self, file_error):
+        """Replace the server from setUp with one that sends bad files (--simulate-file-error)."""
+        self.server.stop()
+        self.server = PeerFileServer(0, folder=self.folder, file_error=file_error)
+        self.server.authorize_attachment("INC102", self.filename)
+        self.server.start()
+        self.addCleanup(self.server.stop)
+        self.port = self.server.tcp_port
+
+
+    def test_simulated_corrupt_file(self):
+        """Test: with file_error="corrupt", the header is correct but the bytes no longer match the checksum."""
+        self.start_simulating("corrupt")
+        tcp = self.request("INC102", self.filename)
+
+        reply = tcp.recv_message()
+        self.assertEqual(reply["data"]["File_Size"], len(self.content))
+        self.assertEqual(reply["data"]["Checksum"], self.checksum)
+        payload = tcp.recv_exact(reply["data"]["File_Size"])
+        self.assertNotEqual(hashlib.sha256(payload).hexdigest(), self.checksum)
+
+
+    def test_simulated_incomplete_transfer(self):
+        """Test: with file_error="incomplete", the connection closes before File_Size bytes arrive."""
+        self.start_simulating("incomplete")
+        tcp = self.request("INC102", self.filename)
+
+        reply = tcp.recv_message()
+        self.assertEqual(reply["data"]["File_Size"], len(self.content))
+        with self.assertRaises(ConnectionClosedError):
+            tcp.recv_exact(reply["data"]["File_Size"])
 
 
     def test_concurrent_subscribers(self):

@@ -82,6 +82,7 @@ A reply carries the same `rq` as the request it answers.
 ## Running the system
 
 Run every command from the repository root, one terminal per process.
+For the demo (four nodes, following the demo marking scheme), follow [DEMO.md](DEMO.md).
 
 ### Requirements
 - Python 3.10 or later
@@ -132,7 +133,7 @@ The server listens on UDP `127.0.0.1:5000` and on TCP at the same host and port 
 It saves its state to `server_states/server_state.json`.
 On startup it restores the saved users, subscriptions, incidents, status reports, alert recipients and delivery status (see [Recovering after a restart](#recovering-after-a-restart)).
 
-Optional arguments (only needed for testing; the demo uses the defaults):
+Optional arguments (only needed for testing and the demo; [DEMO.md](DEMO.md) uses `--ack-timeout` and `--drop-rate`):
 
 | Argument | Default | Meaning |
 |----------|---------|---------|
@@ -158,14 +159,16 @@ python3 -m client.client_app 6002
 - The client saves its profile in `profiles/`. Starting it again on the same port restores that profile.
 - With no port, the client picks a free port the first time and saves it in `profiles/client_profile.json`.
 
-Optional argument (only needed for testing):
+Optional arguments (only needed for testing and the demo):
 
 | Argument | Default | Meaning |
 |----------|---------|---------|
 | `--server-port` | `5000` | UDP port of the server to talk to |
+| `--simulate-file-error` | off | publisher only: `corrupt` changes one byte of each attachment after computing its checksum (the subscriber replies `ATTACH_ERROR Checksum_Mismatch`); `incomplete` sends half of `File_Size` bytes and closes the connection (`Incomplete_Transfer`) |
 
 ```bash
-python3 -m client.client_app 6101 --server-port 5099   # talk to the test server
+python3 -m client.client_app 6101 --server-port 5099                 # talk to the test server
+python3 -m client.client_app 6003 --simulate-file-error corrupt      # a publisher that sends corrupted files
 ```
 When switching to a different server, use a client port you haven't used before.
 Otherwise the client restores a profile that the other server has never heard of.
@@ -254,13 +257,12 @@ they are registered, and the server ignores their DE-REGISTER because it has no 
 ### Current limitations
 - The server listens on `127.0.0.1` and clients register with IP `127.0.0.1`, so everything must run on the same machine.
 - A client gets no feedback if the server never replies (for example, DE-REGISTER for a name the server doesn't know).
-  A reply timeout is planned for Phase 2.
+  Over UDP, only `ATTACH_REQ` times out (after 5 s); TCP requests time out after 10 s.
 - On Windows, sending UDP to a client that has closed its socket makes the server's next receive fail with `ConnectionResetError`. The server logs a warning and keeps running, so the only effect is that warning in the log.
 
 ## Protocol decisions
 Choices the spec leaves to the team. Copy these into the report's design and 
-assumptions sections.IDK what to write so I let Ai do it. Reminder to delete after 
-!!!!
+assumptions sections.
 
 ### TCP framing
 UDP still sends one JSON object per datagram. TCP is a byte stream, so both ends use `shared/tcp.py` (`TCPConnection`) and the same rule:
@@ -391,7 +393,7 @@ Direct publisher to subscriber TCP transfer (2.9B), after receiving `ATTACH_INFO
 Common `ATTACH_ERROR` reasons: `File_Not_Found`, `Unknown_Incident_Or_File`, `File_Too_Large`, `Invalid_Request` (publisher); `Checksum_Mismatch`, `Incomplete_Transfer` (subscriber).
 
 ### Server errors
-If a handler crashes, the server logs the traceback and replies with that request's usual denial and the reason `Server_Error` (for example `STATUS_REJECTED Server_Error`), so the client is not left waiting. ALERT_ACK never gets a reply, so a crash there is only logged.
+If a handler crashes, the server logs the traceback and replies with that request's usual denial and the reason `Server_Error` (for example `STATUS_REJECTED Server_Error`), so the client is not left waiting. If the handler had already replied (for example `ALERT_ACCEPTED`, then a crash while distributing the alert), no second reply is sent: the client keeps the first one. ALERT_ACK never gets a reply, so a crash there is only logged.
 
 ### Error handling (§4)
 The spec's 13 abnormal cases (§4, "Assumptions/Error/Exception Handling"). Every server reply is logged by `send_response` as a `SEND` line, so each denial below also appears in `logs/server.log`.
@@ -518,7 +520,7 @@ Run the tests **before every push / pull request**.
 | `tests/test_alerts.py` | ALERT distribution: notification matching, roles, CRITICAL needs an ACK, and which clients receive it over UDP; retransmission and ALERT_ACK (accepted, ignored, duplicate) over UDP |
 | `tests/test_update_alert.py` | ALERT_UPDATE: owner update, matching subscribers, CRITICAL update ACK, and denial reasons over UDP |
 | `tests/test_status_reports.py` | STATUS_REPORT: accepted report plus denial reasons (role, unknown incident, invalid status, endpoint mismatch, malformed) over UDP |
-| `tests/test_robustness.py` | unknown message types are logged without stopping the server; a restarted client restores its saved profile; a crashed handler replies `Server_Error`; malformed datagrams get no reply; a client shows a duplicate ALERT or ALL_CLEAR once but ACKs both |
+| `tests/test_robustness.py` | unknown message types are logged without stopping the server; a restarted client restores its saved profile; a crashed handler replies `Server_Error` unless it already replied; malformed datagrams get no reply; a client shows a duplicate ALERT or ALL_CLEAR once but ACKs both |
 | `tests/test_retransmission.py` | RetransmissionManager: retry timing, same RQ#, giving up after 3 attempts, many timers on one thread (unit tests, no server process) |
 | `tests/test_acks.py` | ALERT_ACK handling and delivery status: in-time and late ACKs, wrong late ACKs, older versions not overwriting newer ones (unit tests, no server process) |
 | `tests/test_incidents.py` | Incident model, version and status changes, and unique Incident_IDs (unit tests, no server process) |
@@ -526,6 +528,7 @@ Run the tests **before every push / pull request**.
 | `tests/test_close_alert.py` | CLOSE_ALERT: ALL_CLEAR to old and new subscribers, retransmission and ACK, closing twice, wrong publisher, unknown incident |
 | `tests/test_attachments.py` | ATTACH_REQ --> ATTACH_INFO endpoint fields and denial reasons (unknown incident, file mismatch, role, publisher unavailable) |
 | `tests/test_peer_file_server.py` | Publisher peer file server on its own: ATTACH_DATA header and exact bytes, ATTACH_ERROR reasons (unknown incident or file, file not found, revoked attachment, path traversal, wrong message type), several subscribers at once |
+| `tests/test_demo_scenarios.py` | the demo scenarios from [DEMO.md](DEMO.md) with real clients (P1, C1 and C2 with both roles): only matching clients receive an alert, a SUBSCRIBER can't publish, a client that doesn't answer ends UNCONFIRMED, lost ACKs and duplicates, server restart then GET_ACTIVE_ALERTS, update / status / close, two downloads at once, corrupt and incomplete files, publisher offline or de-registered |
 | `tests/test_download.py` | Peer download: happy path to `downloads/`, ATTACH_DENIED cases, connection refused / checksum mismatch / incomplete transfer / file-not-found retries (up to 3) |
 
 
