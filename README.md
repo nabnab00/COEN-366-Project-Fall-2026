@@ -10,6 +10,7 @@ Campus Emergency Notification and Response System (CENRS)
   - [Starting a client](#starting-a-client)
   - [Desktop app](#desktop-app)
   - [Example session](#example-session)
+  - [Running on several laptops](#running-on-several-laptops)
   - [Recovering after a restart](#recovering-after-a-restart)
   - [Resetting everything](#resetting-everything)
   - [Current limitations](#current-limitations)
@@ -135,6 +136,7 @@ If Windows Defender Firewall asks whether to allow Python on the network, allow 
 python3 -m server.emergency_server
 ```
 The server listens on UDP `127.0.0.1:5000` and on TCP at the same host and port number by default.
+To accept clients on other laptops, start it with `--host 0.0.0.0` (see [Running on several laptops](#running-on-several-laptops)).
 It saves its state to `server_states/server_state.json`.
 On startup it restores the saved users, subscriptions, incidents, status reports, alert recipients and delivery status (see [Recovering after a restart](#recovering-after-a-restart)).
 
@@ -144,6 +146,7 @@ Optional arguments (only needed for testing and the demo; [DEMO.md](DEMO.md) use
 |----------|---------|---------|
 | `port` | `5000` | UDP port the server listens on |
 | `state_file` | `server_state.json` | state file name, inside `server_states/` |
+| `--host` | `127.0.0.1` | IP address to listen on; `0.0.0.0` accepts clients on other machines |
 | `--tcp-port` | same as `port` | TCP port for `GET_ACTIVE_ALERTS` and TCP services |
 | `--ack-timeout` | `2.0` | seconds to wait for the first ALERT_ACK; doubles on each retry |
 | `--drop-rate` | `0.0` | chance (0 to 1) of ignoring a received ALERT_ACK, to simulate packet loss |
@@ -168,11 +171,14 @@ Optional arguments (only needed for testing and the demo):
 
 | Argument | Default | Meaning |
 |----------|---------|---------|
+| `--server-host` | `127.0.0.1` | IP address of the server, when it runs on another laptop |
 | `--server-port` | `5000` | UDP port of the server to talk to |
+| `--server-tcp-port` | same as `--server-port` | TCP port of the server |
 | `--simulate-file-error` | off | publisher only: `corrupt` changes one byte of each attachment after computing its checksum (the subscriber replies `ATTACH_ERROR Checksum_Mismatch`); `incomplete` sends half of `File_Size` bytes and closes the connection (`Incomplete_Transfer`) |
 
 ```bash
 python3 -m client.client_app 6101 --server-port 5099                 # talk to the test server
+python3 -m client.client_app 6001 --server-host 192.168.1.20         # talk to a server on another laptop
 python3 -m client.client_app 6003 --simulate-file-error corrupt      # a publisher that sends corrupted files
 ```
 When switching to a different server, use a client port you haven't used before.
@@ -260,6 +266,48 @@ python3 -m client.client_app 6001
 # file is saved under downloads/map.txt
 ```
 
+### Running on several laptops
+The server and the clients can each run on a different laptop, for example one server laptop and three client laptops.
+
+1. **Same network.** Connect every laptop to the same Wi-Fi network. A phone hotspot works best: campus and
+   other public Wi-Fi networks often block traffic between devices.
+2. **Start the server on every interface:**
+   ```bash
+   python3 -m server.emergency_server --host 0.0.0.0
+   ```
+   It prints the options to give the clients, with the server laptop's IP:
+   ```
+   ... [server] INFO    Clients on other laptops connect with:  --server-host 192.168.1.20
+   ```
+   If it can't find the IP, look it up on the server laptop: `ipconfig getifaddr en0` (macOS),
+   `ipconfig` and the Wi-Fi adapter's `IPv4 Address` line (Windows), or `hostname -I` (Linux).
+
+   **macOS server laptop:** AirPlay Receiver already listens on port 5000 on every interface, so with `--host 0.0.0.0`
+   the server stops with `TCP port 5000 on 0.0.0.0 is not available`. (On `127.0.0.1` it still starts, which is why
+   single-laptop runs work.) Either turn AirPlay Receiver off in **System Settings > General > AirDrop & Handoff**,
+   or use another port and give it to the clients too:
+   ```bash
+   python3 -m server.emergency_server 5050 --host 0.0.0.0           # server
+   python3 -m client.client_app 6001 --server-host 192.168.1.20 --server-port 5050   # clients
+   ```
+3. **Start each client with those options:**
+   ```bash
+   python3 -m client.client_app 6001 --server-host 192.168.1.20
+   python3 -m client.gui 6001 --server-host 192.168.1.20      # or the desktop app
+   ```
+4. **Allow Python through the firewall** on **every** laptop: the server receives requests, subscribers receive ALERTs
+   over UDP, and publishers accept attachment downloads over TCP. On Windows, allow it on private networks when asked;
+   on macOS, click **Allow** when asked whether Python may accept incoming connections.
+
+Notes:
+- When it registers, a client sends the IP it uses to reach the server (`127.0.0.1` when the server is on the same laptop,
+  its Wi-Fi IP otherwise). The server sends ALERTs to that IP, and gives it to subscribers that download the client's attachments.
+- Clients on different laptops can use the same UDP port, because the server tells clients apart by IP and port.
+- Register only after the laptops are on the network you'll use. If a laptop's IP changes later, the server still has the
+  old one, and refuses DE-REGISTER from the new one: reset `server_states/` and `profiles/` and register again.
+- If a client gets no reply, check that the server was started with `--host 0.0.0.0`, that `--server-host` is right,
+  and the firewall. `ping <server IP>` from the client laptop shows whether the laptops can reach each other at all.
+
 ### Recovering after a restart
 **Server.** The server saves its state to `server_states/` after every change and loads it on startup. Kill it and start it again with the same state file, and it remembers:
 - registered users (name, role, IP, UDP and TCP ports) and their subscriptions
@@ -286,7 +334,6 @@ Reset `server_states/` and `profiles/` **together**. If only the server is reset
 they are registered, and the server ignores their DE-REGISTER because it has no record of them.
 
 ### Current limitations
-- The server listens on `127.0.0.1` and clients register with IP `127.0.0.1`, so everything must run on the same machine.
 - A client gets no feedback if the server never replies (for example, DE-REGISTER for a name the server doesn't know).
   Over UDP, only `ATTACH_REQ` times out (after 5 s); TCP requests time out after 10 s.
 - On Windows, sending UDP to a client that has closed its socket makes the server's next receive fail with `ConnectionResetError`. The server logs a warning and keeps running, so the only effect is that warning in the log.

@@ -18,7 +18,10 @@ We arrive 10 minutes early, with all four nodes registered and subscribed **befo
 
 We run every terminal **from the repository root**, so they all share `shared_files/`, `downloads/` and `logs/`.
 On Windows, we use `py` instead of `python3`, and the PowerShell reset command from the README.
-Everything runs on one laptop with one console per node, because the server and clients use `127.0.0.1`.
+Everything runs on one laptop with one console per node.
+To spread the nodes over several laptops instead, start T1 with `--host 0.0.0.0` and each client with `--server-host <server IP>`,
+and run each laptop's commands from its own copy of the repository (see [Running on several laptops](README.md#running-on-several-laptops)).
+Each laptop then has its own `shared_files/`, `downloads/` and `logs/`: create `map.txt` on P1's laptop.
 
 We start from an empty state and create P1's attachment:
 
