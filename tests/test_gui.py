@@ -23,6 +23,12 @@ class ClientTestCase(unittest.TestCase):
         self.addCleanup(self.sink.close)
         self.client = CENRSClient(server_port=self.sink.getsockname()[1], profile_path="gui_test.json")
         self.addCleanup(self.client.sock.close)
+
+        def close_client_log():
+            for handler in self.client.log.handlers[:]:
+                handler.close()
+                self.client.log.removeHandler(handler)
+        self.addCleanup(close_client_log)
         self.out = io.StringIO()
 
     def feed(self, msg_type, rq, data):
@@ -75,6 +81,7 @@ class TestGUI(ClientTestCase):
         self.client.name, self.client.role = "Alice", "BOTH"
         self.app = gui.CENRSApp(self.root, self.client, "127.0.0.1:5999")
         self.app.refresh_active = lambda: None  # no TCP in these tests
+        self.app.refresh_delivery = lambda: None
 
     def deliver(self, msg_type, rq, data):
         self.feed(msg_type, rq, data)
@@ -87,18 +94,18 @@ class TestGUI(ClientTestCase):
         return [key for key, (item, *_) in self.app.nav_items.items() if item.winfo_manager()]
 
     def test_pages_by_role(self):
-        self.assertEqual(self.visible_pages(), ["feed", "active", "subs", "publish", "activity"])  # BOTH
+        self.assertEqual(self.visible_pages(), ["feed", "active", "subs", "publish", "delivery", "activity"])  # BOTH
         self.client.role = "SUBSCRIBER"
         self.app.show_dashboard()
         self.assertEqual(self.visible_pages(), ["feed", "active", "subs"])
         self.client.role = "PUBLISHER"  # cannot subscribe or receive alerts
         self.app.show_dashboard()
-        self.assertEqual(self.visible_pages(), ["publish", "activity"])
+        self.assertEqual(self.visible_pages(), ["publish", "delivery", "activity"])
         self.assertEqual(self.app.page, "publish")
         self.assertTrue(self.app.pub_role_note.winfo_manager())
         self.client.role = "BOTH"
         self.app.show_dashboard()
-        self.assertEqual(self.visible_pages(), ["feed", "active", "subs", "publish", "activity"])
+        self.assertEqual(self.visible_pages(), ["feed", "active", "subs", "publish", "delivery", "activity"])
         self.assertFalse(self.app.pub_role_note.winfo_manager())
 
     def test_restored_client_opens_dashboard(self):

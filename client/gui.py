@@ -280,6 +280,8 @@ class CENRSApp:
          "ALL works as a wildcard: ALL / FIRE covers a fire at any location."),
         ("publish", "Publish", "Publisher tools", "Raise an alert.",
          "Publish, update and close incidents. Subscribers get them right away."),
+        ("delivery", "Delivery", "CRITICAL delivery and ACK status", "Who got the alert.",
+         "Confirmed, pending and unconfirmed subscribers for your CRITICAL and ALL_CLEAR messages."),
         ("activity", "Activity", "Protocol log · UDP and TCP", "Every message, in order.",
          "What this client sent and received, as it happens."),
     ]
@@ -293,6 +295,8 @@ class CENRSApp:
         self.shown_alerts = set()            # (Incident_ID, Version) already in the feed
         self.alert_actions = {}              # Incident_ID -> action rows on feed cards (hidden on ALL_CLEAR)
         self.active_records = []
+        self.delivery_records = []           # DELIVERY_STAT payloads from GET_DELIVERY_STATS
+        self.delivery_filter_id = None       # optional Incident_ID filter for the Delivery page
         self.my_incidents = {}               # Incident_ID -> details of incidents published by this client
         self.my_statuses = {}                # Incident_ID -> the status this user last reported (SAFE, ...)
         self.status_chips = {}               # Incident_ID -> list of {status: Chip} rows showing that status
@@ -589,6 +593,7 @@ class CENRSApp:
         self._build_active(self.pages["active"][1])
         self._build_subs(self.pages["subs"][1])
         self._build_publish(self.pages["publish"][1])
+        self._build_delivery(self.pages["delivery"][1])
         self._build_activity(self.pages["activity"][1])
 
     def show_dashboard(self):
@@ -598,11 +603,11 @@ class CENRSApp:
         self.role_badge.configure(text=self.client.role)
         # Live alerts, Active incidents and Subscriptions are for SUBSCRIBER and BOTH: the server refuses a
         # PUBLISHER's subscriptions, never sends it alerts, and lists active incidents by subscription.
-        # Publish and Activity are for PUBLISHER and BOTH.
+        # Publish, Delivery and Activity are for PUBLISHER and BOTH.
         role = self.client.role
         pages = [key for key, *_ in self.PAGES
                  if (key not in ("feed", "active", "subs") or role in SUBSCRIBER_ROLES)
-                 and (key not in ("publish", "activity") or role in PUBLISHER_ROLES)]
+                 and (key not in ("publish", "delivery", "activity") or role in PUBLISHER_ROLES)]
         for key, (item, *_) in self.nav_items.items():
             item.pack_forget()
         for key in pages:
@@ -637,6 +642,8 @@ class CENRSApp:
             self._paint_unread()
         if key == "active":
             self.refresh_active()
+        if key == "delivery":
+            self.refresh_delivery()
 
     def _hover_nav(self, key, on):
         if key == self.page:
@@ -1100,9 +1107,11 @@ class CENRSApp:
             self.label(inner, inc["title"], "body_bold", MUTED if closed else INK).pack(anchor="w", pady=(6, 0))
             if inc.get("attachment", "NONE") != "NONE":
                 self.label(inner, f"Attachment: {inc['attachment']}", "small", MUTED).pack(anchor="w")
+            actions = tk.Frame(inner, bg=CARD)
+            actions.pack(anchor="w", pady=(8, 0))
+            button(actions, "Delivery", lambda i=incident_id: self.open_delivery(i), "secondary", self.fonts,
+                   padx=10, pady=2).pack(side="left", padx=(0, 6))
             if not closed:
-                actions = tk.Frame(inner, bg=CARD)
-                actions.pack(anchor="w", pady=(8, 0))
                 button(actions, "Update", lambda i=incident_id: self.open_update(i), "secondary", self.fonts,
                        padx=10, pady=2).pack(side="left", padx=(0, 6))
                 button(actions, "Close incident", lambda i=incident_id: self.open_close(i), "quiet", self.fonts,
@@ -1210,6 +1219,151 @@ class CENRSApp:
                 self.my_incidents = json.load(f)
         except (OSError, ValueError):
             self.my_incidents = {}
+
+    # ----- delivery stats (only for publishers) -----
+    def _build_delivery(self, body):
+        top = tk.Frame(body, bg=CREAM)
+        top.pack(fill="x", pady=(0, 10))
+        button(top, "↻  Refresh", self.refresh_delivery, "secondary", self.fonts, padx=12, pady=4).pack(side="left")
+        button(top, "Show all", self.clear_delivery_filter, "quiet", self.fonts, padx=10, pady=4).pack(side="left", padx=(8, 0))
+        self.delivery_info = self.label(top, "", "small", MUTED)
+        self.delivery_info.pack(side="left", padx=12)
+
+        cols = ("id", "ver", "sev", "confirmed", "pending", "unconfirmed", "title")
+        headers = ("INCIDENT", "VER", "SEVERITY", "CONFIRMED", "PENDING", "UNCONFIRMED", "TITLE")
+        widths = (90, 55, 95, 95, 85, 110, 260)
+        frame = tk.Frame(body, bg=CARD, highlightthickness=1, highlightbackground=LINE, highlightcolor=LINE)
+        frame.pack(fill="both", expand=True)
+        self.delivery_table = ttk.Treeview(frame, columns=cols, show="headings", selectmode="browse", height=7)
+        for col, text, width in zip(cols, headers, widths):
+            self.delivery_table.heading(col, text=text, anchor="w")
+            self.delivery_table.column(col, width=width, minwidth=50, anchor="w",
+                                       stretch=col in ("title",))
+        self.delivery_table.tag_configure("CRITICAL", foreground=CRIMSON)
+        self.delivery_table.tag_configure("has_unconfirmed", foreground=CRIMSON_DARK)
+        self.delivery_table.pack(fill="both", expand=True, padx=1, pady=1)
+        self.delivery_table.bind("<<TreeviewSelect>>", lambda e: self.show_delivery_detail())
+
+        self.delivery_detail = tk.Frame(body, bg=CREAM)
+        self.delivery_detail.pack(fill="x", pady=(14, 0))
+
+    def open_delivery(self, incident_id):
+        self.delivery_filter_id = incident_id
+        self.show_page("delivery")
+
+    def clear_delivery_filter(self):
+        self.delivery_filter_id = None
+        self.refresh_delivery()
+
+    def refresh_delivery(self):
+        if self.client.name is None:
+            return
+        label = f"Loading delivery for {self.delivery_filter_id}…" if self.delivery_filter_id else "Loading delivery stats…"
+        self.delivery_info.configure(text=label)
+        incident_id = self.delivery_filter_id
+
+        def work():
+            records = self.client.get_delivery_stats(incident_id)
+            self.events.put(("delivery", records))
+        threading.Thread(target=work, daemon=True).start()
+
+    def on_delivery(self, records):
+        if records is None:
+            self.delivery_info.configure(text="Could not reach the server, or the request was denied.")
+            return
+        self.delivery_records = records
+        self.delivery_table.delete(*self.delivery_table.get_children())
+        for r in records:
+            summary = r.get("Summary") or {}
+            tags = (r.get("Severity"),)
+            if summary.get("UNCONFIRMED"):
+                tags = ("has_unconfirmed",)
+            self.delivery_table.insert("", "end", iid=r["Incident_ID"], tags=tags, values=(
+                r.get("Incident_ID"),
+                r.get("Version"),
+                r.get("Severity"),
+                summary.get("CONFIRMED", 0),
+                summary.get("PENDING", 0),
+                summary.get("UNCONFIRMED", 0),
+                r.get("Title") or "",
+            ))
+        if self.delivery_filter_id:
+            self.delivery_info.configure(text=f"Showing {self.delivery_filter_id} · {len(records)} record(s)")
+        else:
+            self.delivery_info.configure(text=f"{len(records)} incident(s) · CRITICAL / ALL_CLEAR ACK status")
+        if records:
+            first = records[0]["Incident_ID"]
+            if self.delivery_filter_id and self.delivery_filter_id in self.delivery_table.get_children():
+                self.delivery_table.selection_set(self.delivery_filter_id)
+            else:
+                self.delivery_table.selection_set(first)
+            self.show_delivery_detail()
+        else:
+            for child in self.delivery_detail.winfo_children():
+                child.destroy()
+            self.label(self.delivery_detail,
+                       "No incidents yet. Publish a CRITICAL alert, then refresh to see who confirmed it.",
+                       "body", MUTED, wraplength=640).pack(anchor="w")
+
+    def show_delivery_detail(self):
+        for child in self.delivery_detail.winfo_children():
+            child.destroy()
+        selected = self.delivery_table.selection()
+        if not selected:
+            return
+        incident_id = selected[0]
+        record = next((r for r in self.delivery_records if r.get("Incident_ID") == incident_id), None)
+        if record is None:
+            return
+
+        summary = record.get("Summary") or {}
+        head = tk.Frame(self.delivery_detail, bg=CREAM)
+        head.pack(fill="x")
+        self.label(head, f"{incident_id}  ·  v{record.get('Version')}  ·  "
+                         f"{record.get('Location')} / {record.get('Category')}  ·  {record.get('Status')}",
+                   "body_bold", INK).pack(anchor="w")
+        self.label(head, record.get("Title") or "", "body", MUTED).pack(anchor="w", pady=(2, 8))
+
+        chips = tk.Frame(head, bg=CREAM)
+        chips.pack(anchor="w", pady=(0, 10))
+        for label, key, bg, fg in (
+            ("Confirmed", "CONFIRMED", GREEN_SOFT, "#065F46"),
+            ("Pending", "PENDING", GOLD_SOFT, "#92400E"),
+            ("Unconfirmed", "UNCONFIRMED", CRIMSON_SOFT, CRIMSON_DARK),
+        ):
+            badge(chips, f"{label}  {summary.get(key, 0)}", bg, fg, self.fonts).pack(side="left", padx=(0, 8))
+
+        recipients = record.get("Recipients") or []
+        if not recipients:
+            self.label(self.delivery_detail,
+                       "No ACK tracking for this incident yet (INFO / WARNING alerts do not require ALERT_ACK).",
+                       "body", MUTED, wraplength=640).pack(anchor="w")
+            return
+
+        cols = ("name", "status", "ver", "attempts", "user_status")
+        headers = ("SUBSCRIBER", "DELIVERY", "ALERT VER", "ATTEMPTS", "REPORTED STATUS")
+        widths = (140, 120, 90, 90, 150)
+        table_frame = tk.Frame(self.delivery_detail, bg=CARD, highlightthickness=1,
+                               highlightbackground=LINE, highlightcolor=LINE)
+        table_frame.pack(fill="x")
+        table = ttk.Treeview(table_frame, columns=cols, show="headings", height=min(8, max(3, len(recipients))))
+        for col, text, width in zip(cols, headers, widths):
+            table.heading(col, text=text, anchor="w")
+            table.column(col, width=width, minwidth=60, anchor="w", stretch=col == "name")
+        table.tag_configure("CONFIRMED", foreground=GREEN)
+        table.tag_configure("PENDING", foreground="#92400E")
+        table.tag_configure("UNCONFIRMED", foreground=CRIMSON)
+        table.pack(fill="x", padx=1, pady=1)
+        for row in recipients:
+            attempts = row.get("Attempts")
+            user_status = row.get("User_Status") or "-"
+            table.insert("", "end", tags=(row.get("Status"),), values=(
+                row.get("Name"),
+                row.get("Status"),
+                row.get("Version"),
+                attempts if attempts is not None else "-",
+                user_status,
+            ))
 
     # ----- activity log -----
     def _build_activity(self, body):
