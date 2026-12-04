@@ -52,6 +52,8 @@ class EmergencyServer:
             on_unconfirmed=self.mark_unconfirmed
         )
         self.drop_rate = drop_rate # set drop rate for simulated packet loss
+        # per-thread context data to track whether handle_client already answered this request (addr, rq)
+        self._handle_context = threading.local()
 
     def handle_client(self, data: bytes, addr):
         """Worker thread logic for processing incoming messages."""
@@ -66,16 +68,26 @@ class EmergencyServer:
             self.log.warning(f"[{addr}] DROPPED ALERT_ACK rq={msg['rq']} {msg['data']} (simulated packet loss)")
             return
 
-        log_recv(self.log, addr, msg['type'], msg['rq'], msg['data'])        
+        log_recv(self.log, addr, msg['type'], msg['rq'], msg['data'])
 
+        # ALERT_ACCEPTED means the incident is ready; alert distribution is the server's job
+        # (CRITICAL retransmit / UNCONFIRMED). So, a crash after accept must not also
+        # send ALERT_DENIED Server_Error for the same RQ#.
+        replied = [False]
+        self._handle_context.replied = replied
+        self._handle_context.addr = addr
+        self._handle_context.rq = msg["rq"]
         try:
-            self.dispatch(msg, addr)
-        except Exception:
-            self.log.exception(f"Handler for {msg['type']} (RQ: {msg['rq']}) from {addr} crashed.")
-            # tell the client instead of leaving it to time out (ALERT_ACK never gets a reply)
-            denial = DENIAL_TYPES.get(msg["type"])
-            if denial:
-                self.send_response(addr, denial, msg["rq"], {"Reason": "Server_Error"})
+            try:
+                self.dispatch(msg, addr)
+            except Exception:
+                self.log.exception(f"Handler for {msg['type']} (RQ: {msg['rq']}) from {addr} crashed.")
+                # tell the client instead of leaving it to time out (ALERT_ACK never gets a reply)
+                denial = DENIAL_TYPES.get(msg["type"])
+                if denial and not replied[0]:
+                    self.send_response(addr, denial, msg["rq"], {"Reason": "Server_Error"})
+        finally:
+            self._handle_context.replied = None
 
     def dispatch(self, msg, addr):
         """Routes a decoded message to the right handler."""
@@ -181,8 +193,15 @@ class EmergencyServer:
         self.state.save_to_file()
 
 
+    def _mark_request_replied(self, addr, rq_num: int):
+        """Marks that this request already got a reply, so a crash won't send a second denial reply."""
+        replied = getattr(self._handle_context, "replied", None)
+        if replied is not None and addr == self._handle_context.addr and rq_num == self._handle_context.rq:
+            replied[0] = True
+
     def send_response(self, addr, msg_type: str, rq_num: int, payload: dict = None):
         """Sends a reply to a client. rq_num must be the RQ# of the request being answered."""
+        self._mark_request_replied(addr, rq_num)
         data = ProtocolMessage.encode(msg_type, rq_num, payload)
         self.sock.sendto(data, addr)
         log_send(self.log, addr, msg_type, rq_num, payload)
