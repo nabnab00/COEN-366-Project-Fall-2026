@@ -250,6 +250,10 @@ class TestAttachments(DemoTestCase):
             t.join(timeout=10)
 
         # the publisher's file server served both clients, each on its own connection
+        # (the publisher logs each ATTACH_OK just after the subscriber sends it, so allow a moment)
+        deadline = time.time() + 2
+        while self.log(publisher).count("Subscriber confirmed: map.txt") < 2 and time.time() < deadline:
+            time.sleep(0.05)
         self.assertEqual(self.log(publisher).count("Subscriber confirmed: map.txt"), 2)
         for client in (alice, bob):
             self.assertIn("ATTACH_OK", self.log(client))

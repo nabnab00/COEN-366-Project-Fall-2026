@@ -41,6 +41,7 @@ class CENRSClient:
         self.attach_replies = {}          # rq_num -> ATTACH_INFO / ATTACH_DENIED message received from server
         self.attach_events = {}           # rq_num -> threading.Event (wakes download_attachment)
         self.authorized_attachments = {}  # Incident_ID -> File_Name (survives publisher restart via profile)
+        self.download_errors = {}         # (Incident_ID, File_Name) -> why the last download failed (shown by the GUI)
         self.log.info(f"Client initialized. Listening on UDP port {self.local_udp_port}")
         self.seen_alerts = set()
         self.listeners = []               # functions called as listener(msg, request) after each server message (used by the GUI)
@@ -243,15 +244,25 @@ class CENRSClient:
 
 
 
+    def _download_failed(self, incident_id, file_name, reason):
+        """Remembers why a download failed, so the GUI can show it. Returns None, like a failed download."""
+        with self.lock:
+            self.download_errors[(incident_id, file_name)] = reason
+        return None
+
     def download_attachment(self, incident_id, file_name):
-        """Ask the server where the attachment file is (UDP), then download it from the publisher (TCP)."""
+        """Ask the server where the attachment file is (UDP), then download it from the publisher (TCP).
+        Returns the path of the saved file, or None if the download failed (the reason is in download_errors)."""
+        request_key = (incident_id, file_name)
+        with self.lock:
+            self.download_errors.pop(request_key, None)
 
         if self.name is None:
             print("You must register first.")
-            return
+            return self._download_failed(*request_key, "Not_Registered")
         if self.role not in ("SUBSCRIBER", "BOTH"):
             print("You must be a subscriber to download attachments.")
-            return
+            return self._download_failed(*request_key, "Unauthorized_Role")
 
         payload = {
             "Incident_ID": incident_id, 
@@ -277,7 +288,7 @@ class CENRSClient:
                     f"ATTACH_REQ rq={rq_num} FAILED: {e}"
                 )
                 print(f"Could not request attachment: {e}")
-                return
+                return self._download_failed(*request_key, f"Could not reach the server ({e})")
         log_send(self.log, self.server_addr, "ATTACH_REQ", rq_num, payload) # log the request
 
         # Event.wait returns False on timeout (after waiting for 5 seconds)
@@ -296,15 +307,15 @@ class CENRSClient:
                 print("No attachment information received (timeout).")
             else:
                 print("No attachment information received.")
-            return
+            return self._download_failed(*request_key, "No_Reply_From_Server")
 
         elif reply["type"] == "ATTACH_DENIED":
             print("Attachment denied:", reply["data"].get("Reason"))
-            return
+            return self._download_failed(*request_key, reply["data"].get("Reason") or "Denied")
 
         elif reply["type"] != "ATTACH_INFO":
             print("Unexpected reply type:", reply["type"])
-            return
+            return self._download_failed(*request_key, f"Unexpected reply {reply['type']}")
 
         ip_address = reply["data"].get("IP_Address")
         tcp_port = reply["data"].get("TCP_Port")
@@ -314,10 +325,11 @@ class CENRSClient:
 
         if not ip_address or not isinstance(tcp_port, int) or isinstance(tcp_port, bool) or tcp_port <= 0:
             print("ATTACH_INFO is missing a valid publisher endpoint.")
-            return
+            return self._download_failed(*request_key, "Publisher_Unavailable")
 
         # step 3: retry peer download attachment up to 3 times
 
+        problem = None  # why the latest attempt failed
         for attempt in range(1, 4):
             print(f"Requesting download of attachment from {ip_address}:{tcp_port} (attempt {attempt}/3)...")
             try:
@@ -336,13 +348,18 @@ class CENRSClient:
 
                     if peer_reply["rq"] != peer_rq:
                         print("Unexpected RQ from publisher.")
+                        problem = "Unexpected reply from the publisher"
                     elif peer_reply["type"] == "ATTACH_ERROR":
                         print("Attachment request denied:", peer_reply["data"].get("Reason"))
+                        problem = peer_reply["data"].get("Reason") or "Denied by the publisher"
                     elif peer_reply["type"] != "ATTACH_DATA":
                         print("Unexpected reply type:", peer_reply["type"])
+                        problem = f"Unexpected reply {peer_reply['type']}"
                     # if all checks pass, reply is ATTACH_DATA, so handle it
-                    elif self.handle_attach_data(tcp, peer_reply, peer_addr):
-                        return  # success
+                    else:
+                        path, problem = self.handle_attach_data(tcp, peer_reply, peer_addr)
+                        if path:
+                            return path  # success
 
             except (OSError, ConnectionClosedError, MalformedMessageError, ValueError, TypeError) as e:
                 self.log.error(
@@ -350,18 +367,20 @@ class CENRSClient:
                     f"attempt {attempt}/3 failed: {e}"
                 )
                 print(f"Could not download attachment: {e}")
+                problem = f"Could not connect to the publisher ({e})"
 
             if attempt < 3:
                 print("Retrying...")
                 time.sleep(0.5)
 
         print("Attachment download failed after 3 attempts.")
-        return
+        return self._download_failed(*request_key, problem or "Download_Failed")
 
 
 
     def handle_attach_data(self, tcp, reply: dict, peer_addr):
-        """Read file bytes after receiving ATTACH_DATA, verify SHA-256 checksum, reply ATTACH_OK / ATTACH_ERROR."""
+        """Read file bytes after receiving ATTACH_DATA, verify SHA-256 checksum, reply ATTACH_OK / ATTACH_ERROR.
+        Returns (saved path, None) on success, or (None, reason) on failure."""
         rq_num = reply["rq"]
         data = reply["data"]
         incident_id = data.get("Incident_ID")
@@ -390,18 +409,18 @@ class CENRSClient:
                 send_attach_error("Incomplete_Transfer")
             except (OSError, ConnectionClosedError):
                 print("Attachment error: Incomplete_Transfer")
-            return False
+            return None, "Incomplete_Transfer"
 
         # verify the checksum using SHA-256 hash
         if hashlib.sha256(file_content).hexdigest() != checksum:
             send_attach_error("Checksum_Mismatch")
-            return False
+            return None, "Checksum_Mismatch"
         
         # check if file name is valid
         safe_name = os.path.basename(file_name or "")
         if not safe_name:
             send_attach_error("Invalid_Request")
-            return False
+            return None, "Invalid_Request"
         
         # save file content to downloads
         os.makedirs("downloads", exist_ok=True) # create downloads directory if it doesn't exist
@@ -417,7 +436,7 @@ class CENRSClient:
         tcp.send_message("ATTACH_OK", rq_num, ok_payload)
         log_send(self.log, peer_addr, "ATTACH_OK", rq_num, ok_payload, tcp=True)
         print(f"Downloaded attachment to {path}")
-        return True
+        return path, None
 
 
 
