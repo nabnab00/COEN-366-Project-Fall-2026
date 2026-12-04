@@ -10,6 +10,7 @@ Campus Emergency Notification and Response System (CENRS)
   - [Starting a client](#starting-a-client)
   - [Desktop app](#desktop-app)
   - [Example session](#example-session)
+  - [Recovering after a restart](#recovering-after-a-restart)
   - [Resetting everything](#resetting-everything)
   - [Current limitations](#current-limitations)
 - [Protocol decisions](#protocol-decisions)
@@ -19,6 +20,9 @@ Campus Emergency Notification and Response System (CENRS)
   - [ALERT_ACK](#alert_ack)
   - [UPDATE_ALERT / ALERT_UPDATE](#update_alert--alert_update)
   - [STATUS_REPORT](#status_report)
+  - [ATTACH_REQ / ATTACH_INFO](#attach_req--attach_info)
+  - [Peer attachment transfer](#peer-attachment-transfer)
+  - [Error handling (§4)](#error-handling-4)
 - [Logging](#logging)
   - [Log line format](#log-line-format)
   - [Logger or print?](#logger-or-print)
@@ -41,6 +45,8 @@ COEN-366-Project-Fall-2026/
 │   ├── publish.py            PUBLISH_ALERT
 │   ├── alerts.py             ALERT distribution and UPDATE_ALERT / ALERT_UPDATE
 │   ├── status_reports.py     STATUS_REPORT
+│   ├── attachments.py        ATTACH_REQ → ATTACH_INFO / ATTACH_DENIED (over UDP)
+│   ├── active_alerts.py      GET_ACTIVE_ALERTS over TCP
 │   ├── acks.py               ALERT_ACK handling
 │   ├── retransmission.py     CRITICAL / ALL_CLEAR retransmission timers
 │   └── server_state.py       users, incidents, status reports, delivery status; saved to and loaded from a JSON file
@@ -49,6 +55,8 @@ COEN-366-Project-Fall-2026/
 │   ├── commands.py           the terminal menu
 │   ├── gui.py                the desktop app (Tkinter): same client, with windows instead of the menu
 │   └── peer_file_server.py   a publisher's TCP file server for attachments
+│   ├── peer_file_server.py   publisher TCP peer: shares attachments from shared_files/
+│   └── commands.py           the terminal menu
 ├── shared/                   code used by both server and client
 │   ├── protocol.py           message encoding and decoding
 │   ├── tcp.py                TCP framing: JSON header line + read/write exact byte counts
@@ -63,8 +71,10 @@ Created when the system runs (all in `.gitignore`):
 | Folder | Contents |
 |--------|----------|
 | `server_states/` | the server's saved state (users, incidents, status reports, delivery status, alert recipients) |
-| `profiles/` | each client's saved profile (name, role, subscriptions) |
+| `profiles/` | each client's saved profile (name, role, subscriptions, publisher attachment map) |
 | `logs/` | log files for the server and each client |
+| `shared_files/` | files a PUBLISHER/BOTH client sends to peer subscribers (put attachments here before publishing) |
+| `downloads/` | files a subscriber saved after a successful peer download |
 
 Every message is a JSON object with the same three fields:
 ```json
@@ -76,6 +86,7 @@ A reply carries the same `rq` as the request it answers.
 ## Running the system
 
 Run every command from the repository root, one terminal per process.
+For the demo (four nodes, following the demo marking scheme), follow [DEMO.md](DEMO.md).
 
 ### Requirements
 - Python 3.10 or later
@@ -95,7 +106,7 @@ python3 --version                                # check Python is installed (3.
 python3 -m server.emergency_server               # start the server
 python3 -m client.client_app 6001                # start a client
 python3 -m unittest -v                           # run the tests
-rm -rf server_states profiles logs               # reset everything
+rm -rf server_states profiles logs downloads shared_files   # reset everything
 ```
 
 #### Linux
@@ -105,7 +116,7 @@ python3 --version
 python3 -m server.emergency_server
 python3 -m client.client_app 6001
 python3 -m unittest -v
-rm -rf server_states profiles logs
+rm -rf server_states profiles logs downloads shared_files
 ```
 
 #### Windows (PowerShell)
@@ -115,7 +126,7 @@ py --version
 py -m server.emergency_server
 py -m client.client_app 6001
 py -m unittest -v
-Remove-Item -Recurse -Force server_states, profiles, logs
+Remove-Item -Recurse -Force server_states, profiles, logs, downloads, shared_files -ErrorAction SilentlyContinue
 ```
 If Windows Defender Firewall asks whether to allow Python on the network, allow it on private networks.
 
@@ -125,9 +136,9 @@ python3 -m server.emergency_server
 ```
 The server listens on UDP `127.0.0.1:5000` and on TCP at the same host and port number by default.
 It saves its state to `server_states/server_state.json`.
-On startup it restores the saved users and subscriptions, so a restarted server remembers everyone.
+On startup it restores the saved users, subscriptions, incidents, status reports, alert recipients and delivery status (see [Recovering after a restart](#recovering-after-a-restart)).
 
-Optional arguments (only needed for testing; the demo uses the defaults):
+Optional arguments (only needed for testing and the demo; [DEMO.md](DEMO.md) uses `--ack-timeout` and `--drop-rate`):
 
 | Argument | Default | Meaning |
 |----------|---------|---------|
@@ -153,14 +164,16 @@ python3 -m client.client_app 6002
 - The client saves its profile in `profiles/`. Starting it again on the same port restores that profile.
 - With no port, the client picks a free port the first time and saves it in `profiles/client_profile.json`.
 
-Optional argument (only needed for testing):
+Optional arguments (only needed for testing and the demo):
 
 | Argument | Default | Meaning |
 |----------|---------|---------|
 | `--server-port` | `5000` | UDP port of the server to talk to |
+| `--simulate-file-error` | off | publisher only: `corrupt` changes one byte of each attachment after computing its checksum (the subscriber replies `ATTACH_ERROR Checksum_Mismatch`); `incomplete` sends half of `File_Size` bytes and closes the connection (`Incomplete_Transfer`) |
 
 ```bash
-python3 -m client.client_app 6101 --server-port 5099   # talk to the test server
+python3 -m client.client_app 6101 --server-port 5099                 # talk to the test server
+python3 -m client.client_app 6003 --simulate-file-error corrupt      # a publisher that sends corrupted files
 ```
 When switching to a different server, use a client port you haven't used before.
 Otherwise the client restores a profile that the other server has never heard of.
@@ -179,6 +192,7 @@ Otherwise the client restores a profile that the other server has never heard of
 | `8` | Close alert | incident ID, reason |
 | `9` | Status report | incident ID, status (`SAFE`/`NEED_HELP`/`LEFT_AREA`) |
 | `10` | Get active alerts | active incidents matching your subscriptions |
+| `11` | Download attachment | incident ID, file name (Role: SUBSCRIBER/BOTH) |
 | `q` | Quit | — |
 
 Locations: `HALL`, `EV`, `JMSB`, `LOYOLA`, `SGW`, `ALL`
@@ -224,11 +238,49 @@ python3 -m client.client_app 6002      # 1 → Bob, SUBSCRIBER, 0      then 3 �
 ```
 Each terminal shows the messages sent and received; the same lines are written to `logs/`.
 
+#### Example: Publish and Download an Attachment
+```bash
+# Put the file where the publisher will share it from (the repo root)
+mkdir -p shared_files
+echo "evacuation map" > shared_files/map.txt
+
+# Terminal 1: server
+python3 -m server.emergency_server
+
+# Terminal 2: publisher (needs a free TCP port, e.g. 7001)
+python3 -m client.client_app 6003
+# 1 --> CampusSecurity, PUBLISHER, 7001
+# 6 --> FIRE, HALL, WARNING, Fire alarm, Leave the building, map.txt
+
+# Terminal 3 — subscriber
+python3 -m client.client_app 6001
+# 1 --> Alice, SUBSCRIBER, 0
+# 3 --> HALL, FIRE
+# 11 --> INC001, map.txt          # after the alert arrives
+# file is saved under downloads/map.txt
+```
+
+### Recovering after a restart
+**Server.** The server saves its state to `server_states/` after every change and loads it on startup. Kill it and start it again with the same state file, and it remembers:
+- registered users (name, role, IP, UDP and TCP ports) and their subscriptions
+- incidents, with their version, status (ACTIVE/CLOSED), publisher and attachment name, so `ATTACH_REQ` still works
+- status reports, and who received each incident (used for ALL_CLEAR)
+- delivery status: a delivery still `PENDING` when the server stopped is loaded as `UNCONFIRMED`, because the retransmission timers did not survive (see [ALERT_ACK](#alert_ack))
+
+Incident IDs continue from the highest saved one, so a restarted server never reuses an ID.
+
+**Client.** A client keeps its profile in `profiles/<udp_port>.json` (name, role, TCP port, subscriptions and, for publishers, which files it shares). To resume:
+1. Start the client again **on the same UDP port** (`python3 -m client.client_app 6001`). It prints `Restored <name> on UDP port 6001` and skips registration. The server already knows this name at this IP and port, so it accepts the client's requests straight away. Sending REGISTER again would be denied with `Name_Already_Exists`.
+2. A publisher's file server restarts on its TCP port and serves the same attachments as before.
+3. Choose menu option `10` (`GET_ACTIVE_ALERTS`) to catch up. Alerts sent while the client or the server was down are not resent over UDP, so this is how the client gets every incident that is still active and matches its subscriptions, at its latest version. Incidents fetched this way are remembered, so the same alert arriving later over UDP is not shown twice.
+
+Tested in `tests/test_recovery.py` and `tests/test_persistence.py`.
+
 ### Resetting everything
 Delete the generated folders to start from scratch
 (on Windows, use the PowerShell command in [Commands for your operating system](#commands-for-your-operating-system)):
 ```bash
-rm -rf server_states profiles logs
+rm -rf server_states profiles logs downloads shared_files
 ```
 Reset `server_states/` and `profiles/` **together**. If only the server is reset, clients still believe
 they are registered, and the server ignores their DE-REGISTER because it has no record of them.
@@ -236,13 +288,12 @@ they are registered, and the server ignores their DE-REGISTER because it has no 
 ### Current limitations
 - The server listens on `127.0.0.1` and clients register with IP `127.0.0.1`, so everything must run on the same machine.
 - A client gets no feedback if the server never replies (for example, DE-REGISTER for a name the server doesn't know).
-  A reply timeout is planned for Phase 2.
+  Over UDP, only `ATTACH_REQ` times out (after 5 s); TCP requests time out after 10 s.
 - On Windows, sending UDP to a client that has closed its socket makes the server's next receive fail with `ConnectionResetError`. The server logs a warning and keeps running, so the only effect is that warning in the log.
 
 ## Protocol decisions
 Choices the spec leaves to the team. Copy these into the report's design and 
-assumptions sections.IDK what to write so I let Ai do it. Reminder to delete after 
-!!!!
+assumptions sections.
 
 ### TCP framing
 UDP still sends one JSON object per datagram. TCP is a byte stream, so both ends use `shared/tcp.py` (`TCPConnection`) and the same rule:
@@ -333,8 +384,66 @@ Sent by the publisher that created the incident. Payload: `Incident_ID`, `Reason
 - ALL_CLEAR always needs an `ALERT_ACK` and is retransmitted like a CRITICAL alert.
 - Denied with `ALERT_DENIED`: `Malformed_Request`, `Not_Registered`, `Unauthorized_Role`, `Unknown_Incident`, `Incident_Closed`, `Not_Incident_Publisher`.
 
+### ATTACH_REQ / ATTACH_INFO
+UDP attachment information coordination (2.9A). A SUBSCRIBER or BOTH client asks the Emergency Server where an attachment can be downloaded from. Payload: `Incident_ID`, `File_Name`.
+
+- The server does **not** store or forward file bytes. It only returns the publisher's current endpoint.
+- Menu option `11` sends this request, then opens a peer TCP connection if `ATTACH_INFO` arrives.
+
+| Reply | When |
+|-------|------|
+| `ATTACH_INFO {Incident_ID, Publisher_Name, IP_Address, TCP_Port, File_Name}` | incident is active, file name matches, publisher still registered with a TCP port |
+| `ATTACH_DENIED Malformed_Request` | a required field is missing, the wrong type, or empty |
+| `ATTACH_DENIED Not_Registered` | no client is registered at the sender's IP and UDP port |
+| `ATTACH_DENIED Unauthorized_Role` | the sender is registered as PUBLISHER |
+| `ATTACH_DENIED Unknown_Incident` | no incident with that Incident_ID |
+| `ATTACH_DENIED Incident_Closed` | the incident is already CLOSED |
+| `ATTACH_DENIED File_Mismatch` | attachment is `NONE` or the file name does not match the incident |
+| `ATTACH_DENIED Publisher_Unavailable` | the publisher is gone or has no TCP port |
+
+`ATTACH_DENIED` is permanent for that attempt (no automatic retry). The user can choose menu `11` again.
+
+### Peer Attachment Transfer
+Direct publisher to subscriber TCP transfer (2.9B), after receiving `ATTACH_INFO`.
+
+1. Subscriber connects to `IP_Address`:`TCP_Port` and sends `GET_ATTACHMENT` with `Subscriber_Name`, `Incident_ID`, `File_Name`.
+2. Publisher (`client/peer_file_server.py`) serves files from `shared_files/`, one thread per connection. Which incidents it will serve is stored in the publisher's profile (`attachments`) so a restart re-authorizes the same files.
+3. On success the publisher sends `ATTACH_DATA` (`Incident_ID`, `File_Name`, `File_Size`, `Checksum`) then exactly `File_Size` raw bytes on the same connection.
+4. The subscriber reads with `recv_exact(File_Size)`, verifies the checksum, writes the file under `downloads/`, and replies `ATTACH_OK` or `ATTACH_ERROR`.
+
+**Checksum.** We decided to use **SHA-256** (hex digest in `Checksum`). TCP already detects many bit errors; SHA-256 is the application-level end-to-end check required by the spec for a critical context. CRC32 / MD5 / SHA-1 were considered, but SHA-256 is stronger for checksum integrity.
+
+**Retries.** After a successful `ATTACH_INFO`, the subscriber retries the **peer** transfer up to **3** times (0.5 s between attempts) on connection refused, peer `ATTACH_ERROR`, `Checksum_Mismatch`, or `Incomplete_Transfer`. After 3 attempts, download retry is given up.
+
+| Message | When |
+|---------|------|
+| `ATTACH_DATA` | publisher is sending the file header (bytes follow immediately) |
+| `ATTACH_OK {Incident_ID, File_Name}` | subscriber verified size and SHA-256 |
+| `ATTACH_ERROR {Incident_ID, File_Name, Reason}` | publisher or subscriber rejects the transfer |
+
+Common `ATTACH_ERROR` reasons: `File_Not_Found`, `Unknown_Incident_Or_File`, `File_Too_Large`, `Invalid_Request` (publisher); `Checksum_Mismatch`, `Incomplete_Transfer` (subscriber).
+
 ### Server errors
-If a handler crashes, the server logs the traceback and replies with that request's usual denial and the reason `Server_Error` (for example `STATUS_REJECTED Server_Error`), so the client is not left waiting. ALERT_ACK never gets a reply, so a crash there is only logged.
+If a handler crashes, the server logs the traceback and replies with that request's usual denial and the reason `Server_Error` (for example `STATUS_REJECTED Server_Error`), so the client is not left waiting. If the handler had already replied (for example `ALERT_ACCEPTED`, then a crash while distributing the alert), no second reply is sent: the client keeps the first one. ALERT_ACK never gets a reply, so a crash there is only logged.
+
+### Error handling (§4)
+The spec's 13 abnormal cases (§4, "Assumptions/Error/Exception Handling"). Every server reply is logged by `send_response` as a `SEND` line, so each denial below also appears in `logs/server.log`.
+
+| # | Case | What happens | Log line | Test |
+|---|------|--------------|----------|------|
+| 1 | Non-registered client sends SUBSCRIBE or STATUS_REPORT | `SUBSCRIPTION-DENIED Not_Registered` / `STATUS_REJECTED Not_Registered` | `SEND` line; `STATUS_REPORT rejected` warning | `test_subscriptions`, `test_status_reports` |
+| 2 | SUBSCRIBER tries to publish | `ALERT_DENIED Unauthorized_Role`, no ALERT sent | `SEND` line | `test_publish`, `test_alerts` |
+| 3 | UPDATE_ALERT for an unknown or closed incident | `ALERT_DENIED Unknown_Incident` / `Incident_Closed` | `UPDATE_ALERT rejected` warning | `test_update_alert` |
+| 4 | Another publisher updates or closes an incident | `ALERT_DENIED Not_Incident_Publisher` | `UPDATE_ALERT rejected` / `CLOSE_ALERT denied` warning | `test_update_alert`, `test_close_alert` |
+| 5 | Duplicate ALERT_ACK | ignored (ACKs never get a reply) | `is a duplicate ACK. Ignoring...` | `test_alerts`, `test_acks` |
+| 6 | Client receives the same ALERT or ALL_CLEAR twice | sends ALERT_ACK again (if one is needed) but does not show it again; detected by (Incident_ID, Version) | client: `Duplicate ... not shown again.` | `test_robustness` |
+| 7 | Attachment transfer stops before File_Size bytes | subscriber's `recv_exact` fails: it sends `ATTACH_ERROR Incomplete_Transfer` (if the connection still allows it), saves nothing and retries the download, up to 3 attempts | subscriber: `SEND ... ATTACH_ERROR`; publisher: `Subscriber reported error: Incomplete_Transfer` warning if it arrives, otherwise `File transfer error` | `test_download` (`test_incomplete_transfer_retries`) |
+| 8 | Received file has the wrong checksum | subscriber sends `ATTACH_ERROR Checksum_Mismatch`, saves nothing and retries, up to 3 attempts | subscriber: `SEND ... ATTACH_ERROR`; publisher: `Subscriber reported error: Checksum_Mismatch` warning | `test_download` (`test_checksum_mismatch_retries`) |
+| 9 | Attachment does not exist, is not for that incident, or is no longer available | server: `ATTACH_DENIED Unknown_Incident` / `File_Mismatch` / `Incident_Closed`; publisher: `ATTACH_ERROR File_Not_Found` / `Unknown_Incident_Or_File` (also after the incident closes), and the subscriber retries up to 3 attempts | server: `ATTACH_REQ rejected` warning; publisher: `SEND ... ATTACH_ERROR`; subscriber: `RECV ... ATTACH_ERROR` | `test_attachments`, `test_peer_file_server`, `test_download` |
+| 10 | Status report for a nonexistent or closed incident | `STATUS_REJECTED Unknown_Incident` / `Incident_Closed` | `STATUS_REPORT rejected` warning | `test_status_reports` |
+| 11 | Duplicate registration, or re-registration after a server restart | `REGISTER-DENIED Name_Already_Exists`; the server keeps users across a restart, so a restarted client resumes from its saved profile instead of registering again (see [Recovering after a restart](#recovering-after-a-restart)) | `SEND` line | `test_registration`, `test_persistence`, `test_recovery` |
+| 12 | Server gives a publisher endpoint but the TCP connection fails | subscriber retries the connection, up to 3 attempts 0.5 s apart, then gives up. If the publisher has de-registered, the server answers `ATTACH_DENIED Publisher_Unavailable` instead of an endpoint | subscriber: `Attachment download from ... attempt n/3 failed` error | `test_download` (`test_connection_refused_retries`), `test_attachments` (`test_unavailable_publisher_rejected`) |
+| 13 | Malformed or incomplete message | bad JSON, bad UTF-8 or a missing `type`/`rq`/`data`: no reply (there is no RQ# to answer), datagram dropped; a missing or wrong field: that request's denial with `Malformed_Request` | `Error: ...` warning | `test_robustness`, each handler's tests, `test_tcp`, `test_peer_file_server` (wrong message type, path traversal) |
 
 ## Logging
 
@@ -438,16 +547,21 @@ Run the tests **before every push / pull request**.
 | `tests/test_registration.py` | REGISTER and DE-REGISTER, including denial reasons |
 | `tests/test_subscriptions.py` | SUBSCRIBE, UNSUBSCRIBE, and wildcard matching |
 | `tests/test_persistence.py` | recovery after a crash: users, incidents, status reports, alert recipients, delivery status, and concurrent clients |
+| `tests/test_recovery.py` | server restart (P3-06): attachment metadata still answers ATTACH_REQ, subscriptions and status reports survive, a client catches up with GET_ACTIVE_ALERTS, PENDING becomes UNCONFIRMED |
 | `tests/test_publish.py` | PUBLISH_ALERT: who may publish, every denial reason, unique IDs under concurrent publishes, and the reply over UDP |
 | `tests/test_alerts.py` | ALERT distribution: notification matching, roles, CRITICAL needs an ACK, and which clients receive it over UDP; retransmission and ALERT_ACK (accepted, ignored, duplicate) over UDP |
 | `tests/test_update_alert.py` | ALERT_UPDATE: owner update, matching subscribers, CRITICAL update ACK, and denial reasons over UDP |
 | `tests/test_status_reports.py` | STATUS_REPORT: accepted report plus denial reasons (role, unknown incident, invalid status, endpoint mismatch, malformed) over UDP |
-| `tests/test_robustness.py` | unknown message types are logged without stopping the server; a restarted client restores its saved profile; a crashed handler replies `Server_Error` |
+| `tests/test_robustness.py` | unknown message types are logged without stopping the server; a restarted client restores its saved profile; a crashed handler replies `Server_Error` unless it already replied; malformed datagrams get no reply; a client shows a duplicate ALERT or ALL_CLEAR once but ACKs both |
 | `tests/test_retransmission.py` | RetransmissionManager: retry timing, same RQ#, giving up after 3 attempts, many timers on one thread (unit tests, no server process) |
 | `tests/test_acks.py` | ALERT_ACK handling and delivery status: in-time and late ACKs, wrong late ACKs, older versions not overwriting newer ones (unit tests, no server process) |
 | `tests/test_incidents.py` | Incident model, version and status changes, and unique Incident_IDs (unit tests, no server process) |
 | `tests/test_packet_loss.py` | simulated packet loss (`--drop-rate`): lost ACKs cause 3 copies then UNCONFIRMED, and the server keeps answering other clients meanwhile |
 | `tests/test_close_alert.py` | CLOSE_ALERT: ALL_CLEAR to old and new subscribers, retransmission and ACK, closing twice, wrong publisher, unknown incident |
+| `tests/test_attachments.py` | ATTACH_REQ --> ATTACH_INFO endpoint fields and denial reasons (unknown incident, file mismatch, role, publisher unavailable) |
+| `tests/test_peer_file_server.py` | Publisher peer file server on its own: ATTACH_DATA header and exact bytes, ATTACH_ERROR reasons (unknown incident or file, file not found, revoked attachment, path traversal, wrong message type), several subscribers at once |
+| `tests/test_demo_scenarios.py` | the demo scenarios from [DEMO.md](DEMO.md) with real clients (P1, C1 and C2 with both roles): only matching clients receive an alert, a SUBSCRIBER can't publish, a client that doesn't answer ends UNCONFIRMED, lost ACKs and duplicates, server restart then GET_ACTIVE_ALERTS, update / status / close, two downloads at once, corrupt and incomplete files, publisher offline or de-registered |
+| `tests/test_download.py` | Peer download: happy path to `downloads/`, ATTACH_DENIED cases, connection refused / checksum mismatch / incomplete transfer / file-not-found retries (up to 3) |
 
 
 ### Adding a test

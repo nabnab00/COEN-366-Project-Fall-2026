@@ -15,6 +15,7 @@ def run_menu_commands(client):
             "8) Close Alert\n"
             "9) Status Report\n"
             "10) Get Active Alerts\n"
+            "11) Download Attachment File\n"
             "q) Quit"
         )
         choice = input("> ").strip().lower()
@@ -64,6 +65,10 @@ def run_menu_commands(client):
             client.status_report(incident_id, status)
         elif choice == "10":
             client.get_active_alerts()
+        elif choice == "11":
+            incident_id = input("Incident ID: ")
+            file_name = input("File Name: ")
+            client.download_attachment(incident_id.strip().upper(), file_name.strip())
         elif choice == "q":
             break
         else:
