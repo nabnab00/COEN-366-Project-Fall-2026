@@ -23,6 +23,13 @@ class ClientTestCase(unittest.TestCase):
         self.addCleanup(self.sink.close)
         self.client = CENRSClient(server_port=self.sink.getsockname()[1], profile_path="gui_test.json")
         self.addCleanup(self.client.sock.close)
+
+        def close_client_log():  # so Windows can delete the temp folder
+            for handler in self.client.log.handlers[:]:
+                handler.close()
+                self.client.log.removeHandler(handler)
+
+        self.addCleanup(close_client_log)
         self.out = io.StringIO()
 
     def feed(self, msg_type, rq, data):

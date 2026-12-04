@@ -1,6 +1,7 @@
 import threading
 import json
 import os
+import time
 
 from server.incidents import Incident, IncidentIDGenerator
 from shared.constants import DeliveryStatus
@@ -99,7 +100,17 @@ class ServerState:
                 f.flush()
                 os.fsync(f.fileno())
 
-            os.replace(temp_filename, self.filename)
+            # Windows denies replace while another process has the destination open
+            # (e.g. a test polling state.json). Retry briefly instead of crashing the handler.
+            deadline = time.time() + 2
+            while True:
+                try:
+                    os.replace(temp_filename, self.filename)
+                    break
+                except PermissionError:
+                    if time.time() >= deadline:
+                        raise
+                    time.sleep(0.05)
 
     def load_from_file(self):
         if not os.path.exists(self.filename):
