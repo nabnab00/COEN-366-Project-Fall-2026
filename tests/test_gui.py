@@ -1,4 +1,4 @@
-import contextlib, io, os, socket, tempfile, unittest
+import contextlib, gc, io, os, socket, tempfile, unittest
 
 from client.client_app import CENRSClient
 
@@ -67,6 +67,19 @@ class TestListeners(ClientTestCase):
 
 
 @unittest.skipIf(tk is None, "Tkinter is not installed")
+class TestRestoreProfile(ClientTestCase):
+    def test_publisher_shares_its_files_again_after_restart(self):
+        self.client._start_peer_file_server = lambda: None  # no TCP listener in this test
+        gui.restore_profile(self.client, {"name": "Facilities", "role": "PUBLISHER", "udp_port": 6001, "tcp_port": 7001,
+                                          "subscriptions": [], "attachments": {"INC004": "floorplan.pdf"}})
+        self.assertEqual((self.client.name, self.client.role, self.client.tcp_port), ("Facilities", "PUBLISHER", 7001))
+        self.assertEqual(self.client.authorized_attachments, {"INC004": "floorplan.pdf"})
+        self.client.save_profile()  # saving again keeps the attachment
+        with open(self.client.profile_path) as f:
+            self.assertEqual(__import__("json").load(f)["attachments"], {"INC004": "floorplan.pdf"})
+
+
+@unittest.skipIf(tk is None, "Tkinter is not installed")
 class TestGUI(ClientTestCase):
     """The GUI reacting to server messages (no server needed)."""
 
@@ -77,11 +90,18 @@ class TestGUI(ClientTestCase):
         except tk.TclError:
             self.skipTest("no display available")
         self.root.withdraw()
+        self.addCleanup(self._drop_tk)  # runs after root.destroy (cleanups run last-in, first-out)
         self.addCleanup(self.root.destroy)
         self.client.name, self.client.role = "Alice", "BOTH"
         self.app = gui.CENRSApp(self.root, self.client, "127.0.0.1:5999")
         self.app.refresh_active = lambda: None  # no TCP in these tests
         self.app.refresh_delivery = lambda: None
+
+    def _drop_tk(self):
+        # free Tk objects now, on the main thread: if a later test's thread garbage-collects them,
+        # Tcl aborts with "async handler deleted by the wrong thread"
+        self.app = self.root = None
+        gc.collect()
 
     def deliver(self, msg_type, rq, data):
         self.feed(msg_type, rq, data)
@@ -191,6 +211,14 @@ class TestGUI(ClientTestCase):
         self.assertTrue(self.root.title().startswith("(2) "))
         self.app.show_page("feed")
         self.assertFalse(self.root.title().startswith("("))
+
+    def test_download_result_is_shown(self):
+        self.app.on_download("map.txt", os.path.join("downloads", "map.txt"), None)
+        self.assertIn("Downloaded map.txt. Saved to", self.app.toast_label.cget("text"))
+        self.app.on_download("map.txt", None, "Checksum_Mismatch")
+        self.assertIn("Couldn't download map.txt: the file arrived damaged", self.app.toast_label.cget("text"))
+        self.app.on_download("map.txt", None, "Some_New_Reason")
+        self.assertIn("Some New Reason", self.app.toast_label.cget("text"))
 
     def test_denial_is_shown(self):
         with contextlib.redirect_stdout(self.out):

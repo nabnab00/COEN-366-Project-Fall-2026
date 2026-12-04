@@ -108,9 +108,11 @@ class TestDownloadAttachment(ServerTestCase):
         subscriber = self._make_subscriber()
         
         with contextlib.redirect_stdout(io.StringIO()) as out: # redirect stdout to a StringIO object
-            subscriber.download_attachment(incident_id, "map.txt")
+            result = subscriber.download_attachment(incident_id, "map.txt")
 
         path = os.path.join("downloads", "map.txt")
+        self.assertEqual(result, path)  # the GUI shows where the file was saved
+        self.assertEqual(subscriber.download_errors, {})
         self.assertTrue(os.path.isfile(path), out.getvalue())
         with open(path, "rb") as f:
             self.assertEqual(f.read(), content)
@@ -143,9 +145,11 @@ class TestDownloadAttachment(ServerTestCase):
         """Test: subscriber cannot download a file attachment with an unknown incident ID"""
         subscriber = self._make_subscriber()
         with contextlib.redirect_stdout(io.StringIO()) as out:
-            subscriber.download_attachment("INC999999", "map.txt")
+            result = subscriber.download_attachment("INC999999", "map.txt")
         self.assertIn("Attachment denied", out.getvalue())
         self.assertIn("Unknown_Incident", out.getvalue())
+        self.assertIsNone(result)
+        self.assertEqual(subscriber.download_errors[("INC999999", "map.txt")], "Unknown_Incident")  # shown by the GUI
 
 
     def test_attach_denied_file_name_mismatch(self):
@@ -211,6 +215,7 @@ class TestDownloadAttachment(ServerTestCase):
 
         text = out.getvalue()
         self.assertIn("Checksum_Mismatch", text)
+        self.assertEqual(subscriber.download_errors[(incident_id, "map.txt")], "Checksum_Mismatch")
         self.assertIn("attempt 1/3", text)
         self.assertIn("attempt 2/3", text)
         self.assertIn("attempt 3/3", text)

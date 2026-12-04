@@ -207,6 +207,7 @@ Categories: `FIRE`, `SECURITY`, `WEATHER`, `POWER`, `BUILDING`, `GENERAL`, `ALL`
 py -m client.gui 6101                      # Windows
 python3 -m client.gui 6101                 # macOS / Linux
 python3 -m client.gui 6101 --server-port 5099 --server-tcp-port 5099
+python3 -m client.gui 6003 --simulate-file-error corrupt   # a publisher window that sends corrupted files
 ```
 
 | Page | What it does | Messages |

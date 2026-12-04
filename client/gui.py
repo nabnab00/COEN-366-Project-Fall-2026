@@ -1433,17 +1433,31 @@ class CENRSApp:
 
         def work():
             try:
-                result = self.client.download_attachment(incident_id, attachment)
-                self.events.put(("download", attachment, result, None))
+                path = self.client.download_attachment(incident_id, attachment)
+                with self.client.lock:
+                    reason = self.client.download_errors.pop((incident_id, attachment), None)
+                self.events.put(("download", attachment, path, reason))
             except Exception as e:
-                self.events.put(("download", attachment, None, e))
+                self.events.put(("download", attachment, None, str(e)))
         threading.Thread(target=work, daemon=True).start()
 
-    def on_download(self, attachment, result, error):
-        if error is not None or result is False or result is None:
-            self.toast(f"Download of {attachment} failed{': ' + str(error) if error else ''}.", error=True)
+    DOWNLOAD_PROBLEMS = {
+        "Checksum_Mismatch": "the file arrived damaged (checksum mismatch)",
+        "Incomplete_Transfer": "the file arrived incomplete",
+        "Incident_Closed": "this incident has been closed",
+        "Publisher_Unavailable": "the publisher isn't online to send it",
+        "File_Mismatch": "that file isn't attached to this incident",
+        "Unknown_Incident_Or_File": "the publisher no longer shares this file",
+        "File_Not_Found": "the publisher no longer has this file",
+        "No_Reply_From_Server": "the server didn't answer",
+    }
+
+    def on_download(self, attachment, path, reason):
+        if path:
+            self.toast(f"Downloaded {attachment}. Saved to {Path(path).resolve()}.")
         else:
-            self.toast(f"Downloaded {attachment}" + (f" to {result}" if isinstance(result, (str, Path)) else "") + ".")
+            why = self.DOWNLOAD_PROBLEMS.get(reason, readable(reason))
+            self.toast(f"Couldn't download {attachment}: {why}.", error=True)
 
     def poll(self):
         try:
@@ -1560,12 +1574,27 @@ class CENRSApp:
                 self.pub_error.configure(text=f"Denied: {readable(data.get('Reason'))}")
 
 
+def restore_profile(client, profile):
+    """Puts a saved registration back into the client, like the text client does at start-up."""
+    client.name = profile["name"]
+    client.role = profile["role"]
+    client.tcp_port = profile.get("tcp_port", 0) or 0
+    client.subscriptions = {tuple(pair) for pair in profile.get("subscriptions", [])}
+    # Incident_ID -> File_Name, so the file server shares this publisher's attachments again after a restart
+    attachments = profile.get("attachments", {})
+    if isinstance(attachments, dict):
+        client.authorized_attachments = {str(i): str(f) for i, f in attachments.items() if i and f and f != "NONE"}
+    client._start_peer_file_server()
+
+
 def main():
     parser = argparse.ArgumentParser(description="CENRS desktop client")
     parser.add_argument("local_port", nargs="?", type=int, default=None, help="this client's UDP port (1024-65535, not the server's)")
     parser.add_argument("--server-host", default="127.0.0.1", help="Emergency server IP (default: 127.0.0.1)")
     parser.add_argument("--server-port", type=int, default=5000, help="Emergency server UDP port (default: 5000)")
     parser.add_argument("--server-tcp-port", type=int, default=None, help="Emergency server TCP port (default: same as --server-port)")
+    parser.add_argument("--simulate-file-error", choices=["corrupt", "incomplete"], default=None,
+                        help="publisher only: send attachments with one byte changed, or only half of them, to show checksum and incomplete-transfer handling")
     args = parser.parse_args()
 
     # same profile rules as the text client, so both can restore each other's registration
@@ -1588,13 +1617,10 @@ def main():
             pass
 
     client = CENRSClient(server_host=args.server_host, server_port=args.server_port, local_port=local_port,
-                         profile_path=profile_path, server_tcp_port=args.server_tcp_port)
+                         profile_path=profile_path, server_tcp_port=args.server_tcp_port,
+                         file_error=args.simulate_file_error)
     if profile is not None:
-        client.name = profile["name"]
-        client.role = profile["role"]
-        client.tcp_port = profile.get("tcp_port", 0) or 0
-        client.subscriptions = {tuple(pair) for pair in profile.get("subscriptions", [])}
-        client._start_peer_file_server()
+        restore_profile(client, profile)
 
     root = tk.Tk()
     server_tcp = args.server_tcp_port or args.server_port

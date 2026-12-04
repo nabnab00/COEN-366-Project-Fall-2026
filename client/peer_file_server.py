@@ -196,5 +196,11 @@ class PeerFileServer:
     def stop(self):
         """Stop accepting connections."""
         if self.sock is not None:
+            try:
+                # On Linux and macOS, close() alone does not wake the thread blocked in accept(), so the
+                # port stays open and files are still served. shutdown() wakes it. (Windows raises here: ignore.)
+                self.sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
             self.sock.close()
             self.sock = None
