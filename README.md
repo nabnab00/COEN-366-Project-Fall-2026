@@ -10,11 +10,13 @@ Campus Emergency Notification and Response System (CENRS)
   - [Starting a client](#starting-a-client)
   - [Desktop app](#desktop-app)
   - [Example session](#example-session)
+  - [Running on several laptops](#running-on-several-laptops)
   - [Recovering after a restart](#recovering-after-a-restart)
   - [Resetting everything](#resetting-everything)
   - [Current limitations](#current-limitations)
 - [Protocol decisions](#protocol-decisions)
   - [TCP framing](#tcp-framing)
+  - [REGISTER and Replace](#register-and-replace)
   - [PUBLISH_ALERT](#publish_alert)
   - [ALERT](#alert)
   - [ALERT_ACK](#alert_ack)
@@ -86,12 +88,14 @@ A reply carries the same `rq` as the request it answers.
 ## Running the system
 
 Run every command from the repository root, one terminal per process.
-For the demo (four nodes, following the demo marking scheme), follow [DEMO.md](DEMO.md).
+For the demo (one laptop per node, following the demo marking scheme), follow [DEMO.md](DEMO.md).
 
 ### Requirements
 - Python 3.10 or later
 - No packages to install: the code only uses Python's standard library
-- The desktop app uses Tkinter, which comes with the python.org installers for Windows and macOS. On Linux, install it with `sudo apt install python3-tk` if `import tkinter` fails.
+- The desktop app uses Tkinter, which comes with the python.org installers for Windows and macOS. If `import tkinter` fails:
+  - macOS with Homebrew Python: `brew install python-tk@3.15` (use your Python's version, from `python3 --version`)
+  - Linux: `sudo apt install python3-tk`
 
 ### Commands for your operating system
 The rest of this README writes commands with `python3`, as on macOS and Linux.
@@ -135,6 +139,7 @@ If Windows Defender Firewall asks whether to allow Python on the network, allow 
 python3 -m server.emergency_server
 ```
 The server listens on UDP `127.0.0.1:5000` and on TCP at the same host and port number by default.
+To accept clients on other laptops, start it with `--host 0.0.0.0` (see [Running on several laptops](#running-on-several-laptops)).
 It saves its state to `server_states/server_state.json`.
 On startup it restores the saved users, subscriptions, incidents, status reports, alert recipients and delivery status (see [Recovering after a restart](#recovering-after-a-restart)).
 
@@ -144,6 +149,7 @@ Optional arguments (only needed for testing and the demo; [DEMO.md](DEMO.md) use
 |----------|---------|---------|
 | `port` | `5000` | UDP port the server listens on |
 | `state_file` | `server_state.json` | state file name, inside `server_states/` |
+| `--host` | `127.0.0.1` | IP address to listen on; `0.0.0.0` accepts clients on other machines |
 | `--tcp-port` | same as `port` | TCP port for `GET_ACTIVE_ALERTS` and TCP services |
 | `--ack-timeout` | `2.0` | seconds to wait for the first ALERT_ACK; doubles on each retry |
 | `--drop-rate` | `0.0` | chance (0 to 1) of ignoring a received ALERT_ACK, to simulate packet loss |
@@ -168,11 +174,14 @@ Optional arguments (only needed for testing and the demo):
 
 | Argument | Default | Meaning |
 |----------|---------|---------|
+| `--server-host` | `127.0.0.1` | IP address of the server, when it runs on another laptop |
 | `--server-port` | `5000` | UDP port of the server to talk to |
+| `--server-tcp-port` | same as `--server-port` | TCP port of the server |
 | `--simulate-file-error` | off | publisher only: `corrupt` changes one byte of each attachment after computing its checksum (the subscriber replies `ATTACH_ERROR Checksum_Mismatch`); `incomplete` sends half of `File_Size` bytes and closes the connection (`Incomplete_Transfer`) |
 
 ```bash
 python3 -m client.client_app 6101 --server-port 5099                 # talk to the test server
+python3 -m client.client_app 6001 --server-host 192.168.1.20         # talk to a server on another laptop
 python3 -m client.client_app 6003 --simulate-file-error corrupt      # a publisher that sends corrupted files
 ```
 When switching to a different server, use a client port you haven't used before.
@@ -225,7 +234,7 @@ A PUBLISHER account only sends alerts: the server refuses its subscriptions and 
 
 - **No reply:** if the server doesn't answer a request within 4 seconds, the app says so in the bar at the bottom.
 - **Your incidents** are remembered in `profiles/incidents_<udp_port>.json`, so they are still listed after a restart.
-- **Attachment downloads:** the Download button turns on by itself once `CENRSClient` has a `download_attachment(incident_id, file_name)` method (P3-05). Until then it shows "not available yet".
+- **Attachment downloads:** the Download button calls `CENRSClient.download_attachment`, the same as menu option `11`, and saves the file in `downloads/`.
 - **How it connects:** the app adds a listener to `client.listeners`. After the client handles each server message, it calls `listener(msg, request)`, where `request` is the `(msg_type, payload)` that message answers. Tkinter can only be updated from its own thread, so the listener puts each message on a queue that the window reads every 100 ms.
 
 ### Example session
@@ -263,6 +272,51 @@ python3 -m client.client_app 6001
 # file is saved under downloads/map.txt
 ```
 
+### Running on several laptops
+The server and the clients can each run on a different laptop, for example one server laptop and three client laptops.
+
+1. **Same network.** Connect every laptop to the same Wi-Fi network. A phone hotspot works best: campus and
+   other public Wi-Fi networks often block traffic between devices.
+2. **Start the server on every interface:**
+   ```bash
+   python3 -m server.emergency_server --host 0.0.0.0
+   ```
+   It prints the options to give the clients, with the server laptop's IP:
+   ```
+   ... [server] INFO    Clients on other laptops connect with:  --server-host 192.168.1.20
+   ```
+   If it can't find the IP, look it up on the server laptop: `ipconfig getifaddr en0` (macOS),
+   `ipconfig` and the Wi-Fi adapter's `IPv4 Address` line (Windows), or `hostname -I` (Linux).
+
+   **macOS server laptop:** AirPlay Receiver already listens on port 5000 on every interface, so with `--host 0.0.0.0`
+   the server stops with `TCP port 5000 on 0.0.0.0 is not available`. (On `127.0.0.1` it still starts, which is why
+   single-laptop runs work.) Either turn AirPlay Receiver off in **System Settings > General > AirDrop & Handoff**,
+   or use another port and give it to the clients too:
+   ```bash
+   python3 -m server.emergency_server 5050 --host 0.0.0.0           # server
+   python3 -m client.client_app 6001 --server-host 192.168.1.20 --server-port 5050   # clients
+   ```
+3. **Start each client with those options:**
+   ```bash
+   python3 -m client.client_app 6001 --server-host 192.168.1.20
+   python3 -m client.gui 6001 --server-host 192.168.1.20      # or the desktop app
+   ```
+4. **Allow Python through the firewall** on **every** laptop: the server receives requests, subscribers receive ALERTs
+   over UDP, and publishers accept attachment downloads over TCP. On Windows, allow it on private networks when asked,
+   and set the Wi-Fi network's **Network profile type** to **Private** (Settings → Network & Internet → Wi-Fi): on a Public
+   network, requests still get replies but ALERTs from the server never arrive. On macOS, click **Allow** when asked whether
+   Python may accept incoming connections.
+
+Notes:
+- When it registers, a client sends the IP it uses to reach the server (`127.0.0.1` when the server is on the same laptop,
+  its Wi-Fi IP otherwise). The server sends ALERTs to that IP, and gives it to subscribers that download the client's attachments.
+- Clients on different laptops can use the same UDP port, because the server tells clients apart by IP and port.
+- Register only after the laptops are on the network you'll use. If a laptop's IP changes later (hotspot reconnect),
+  restart that client: it detects the new IP in its profile and re-REGISTERs with `Replace=True` so the server updates
+  the endpoint and keeps subscriptions.
+- If a client gets no reply, check that the server was started with `--host 0.0.0.0`, that `--server-host` is right,
+  and the firewall. `ping <server IP>` from the client laptop shows whether the laptops can reach each other at all.
+
 ### Recovering after a restart
 **Server.** The server saves its state to `server_states/` after every change and loads it on startup. Kill it and start it again with the same state file, and it remembers:
 - registered users (name, role, IP, UDP and TCP ports) and their subscriptions
@@ -274,6 +328,8 @@ Incident IDs continue from the highest saved one, so a restarted server never re
 
 **Client.** A client keeps its profile in `profiles/<udp_port>.json` (name, role, TCP port, subscriptions and, for publishers, which files it shares). To resume:
 1. Start the client again **on the same UDP port** (`python3 -m client.client_app 6001`). It prints `Restored <name> on UDP port 6001` and skips registration. The server already knows this name at this IP and port, so it accepts the client's requests straight away. Sending REGISTER again would be denied with `Name_Already_Exists`.
+   If the laptop's IP changed since the profile was saved, the client instead re-registers with `Replace` (see [REGISTER and Replace](#register-and-replace))
+   and prints `Updated registration for <name>`. If the server doesn't answer, it says so: restart the client once the server is reachable.
 2. A publisher's file server restarts on its TCP port and serves the same attachments as before.
 3. Choose menu option `10` (`GET_ACTIVE_ALERTS`) to catch up. Alerts sent while the client or the server was down are not resent over UDP, so this is how the client gets every incident that is still active and matches its subscriptions, at its latest version. Incidents fetched this way are remembered, so the same alert arriving later over UDP is not shown twice.
 
@@ -289,7 +345,6 @@ Reset `server_states/` and `profiles/` **together**. If only the server is reset
 they are registered, and the server ignores their DE-REGISTER because it has no record of them.
 
 ### Current limitations
-- The server listens on `127.0.0.1` and clients register with IP `127.0.0.1`, so everything must run on the same machine.
 - A client gets no feedback if the server never replies (for example, DE-REGISTER for a name the server doesn't know).
   Over UDP, only `ATTACH_REQ` times out (after 5 s); TCP requests time out after 10 s.
 - On Windows, sending UDP to a client that has closed its socket makes the server's next receive fail with `ConnectionResetError`. The server logs a warning and keeps running, so the only effect is that warning in the log.
@@ -306,6 +361,22 @@ UDP still sends one JSON object per datagram. TCP is a byte stream, so both ends
 3. **Limits.** A header line longer than 64 KiB is refused. `recv_exact` rejects a negative size or a size above 16 MiB (`MAX_FILE_SIZE`).
 
 `GET_ACTIVE_ALERTS`, `GET_DELIVERY_STATS`, peer-to-peer `ATTACH_*`, and any later TCP message all use this framing.
+
+### REGISTER and Replace
+Request payload: `Name`, `Role`, `IP`, `UDP_Port`, `TCP_Port`, and optionally `Replace` (our extension, not in the spec).
+
+- **Endpoint check.** `IP` and `UDP_Port` must be the address the datagram actually came from, otherwise `REGISTER-DENIED Endpoint_Mismatch`.
+  The client sends the IP it uses to reach the server (`127.0.0.1` when the server is on the same machine), and the server sends its ALERTs there.
+- **Duplicate names** are denied with `Name_Already_Exists`, as the spec requires.
+- **`Replace: true`** lets a client that **already owns** a name move it to a new address, for example when a laptop gets a new IP
+  from the hotspot. The server overwrites that user's `IP`, `UDP_Port` and `TCP_Port` and keeps its subscriptions; the role must not
+  change (`Invalid_Role` otherwise). A `Replace` for an unknown name is an ordinary first registration.
+- **When the client sends it.** The profile saves the client's IP. On restart, if the IP or UDP port differs from the saved one,
+  the client sends REGISTER with `Replace` instead of restoring silently, and prints `Network endpoint changed ...`.
+  The menu's option `1` never sends `Replace`, so the demo's duplicate-name check is unaffected.
+- **Trade-off.** The server has no authentication, so it can't tell the real owner from another client using the same name and role:
+  `Replace` lets that client take the name over. We accept this to recover from IP changes without resetting the server;
+  authenticating users (a bonus item) would close the gap.
 
 ### PUBLISH_ALERT
 Request payload: `Category`, `Location`, `Severity`, `Title`, `Description`, and optionally `Attachment` (missing means `NONE`) and `Name`.
@@ -416,7 +487,7 @@ Direct publisher to subscriber TCP transfer (2.9B), after receiving `ATTACH_INFO
 
 **Checksum.** We decided to use **SHA-256** (hex digest in `Checksum`). TCP already detects many bit errors; SHA-256 is the application-level end-to-end check required by the spec for a critical context. CRC32 / MD5 / SHA-1 were considered, but SHA-256 is stronger for checksum integrity.
 
-**Retries.** After a successful `ATTACH_INFO`, the subscriber retries the **peer** transfer up to **3** times (0.5 s between attempts) on connection refused, peer `ATTACH_ERROR`, `Checksum_Mismatch`, or `Incomplete_Transfer`. After 3 attempts, download retry is given up.
+**Retries.** After a successful `ATTACH_INFO`, the subscriber retries the **peer** transfer up to **3** times (0.5 s between attempts) on a refused or timed-out connection (10 s), peer `ATTACH_ERROR`, `Checksum_Mismatch`, or `Incomplete_Transfer`. After 3 attempts, download retry is given up.
 
 | Message | When |
 |---------|------|
@@ -466,7 +537,7 @@ The spec's 13 abnormal cases (§4, "Assumptions/Error/Exception Handling"). Ever
 | 8 | Received file has the wrong checksum | subscriber sends `ATTACH_ERROR Checksum_Mismatch`, saves nothing and retries, up to 3 attempts | subscriber: `SEND ... ATTACH_ERROR`; publisher: `Subscriber reported error: Checksum_Mismatch` warning | `test_download` (`test_checksum_mismatch_retries`) |
 | 9 | Attachment does not exist, is not for that incident, or is no longer available | server: `ATTACH_DENIED Unknown_Incident` / `File_Mismatch` / `Incident_Closed`; publisher: `ATTACH_ERROR File_Not_Found` / `Unknown_Incident_Or_File` (also after the incident closes), and the subscriber retries up to 3 attempts | server: `ATTACH_REQ rejected` warning; publisher: `SEND ... ATTACH_ERROR`; subscriber: `RECV ... ATTACH_ERROR` | `test_attachments`, `test_peer_file_server`, `test_download` |
 | 10 | Status report for a nonexistent or closed incident | `STATUS_REJECTED Unknown_Incident` / `Incident_Closed` | `STATUS_REPORT rejected` warning | `test_status_reports` |
-| 11 | Duplicate registration, or re-registration after a server restart | `REGISTER-DENIED Name_Already_Exists`; the server keeps users across a restart, so a restarted client resumes from its saved profile instead of registering again (see [Recovering after a restart](#recovering-after-a-restart)) | `SEND` line | `test_registration`, `test_persistence`, `test_recovery` |
+| 11 | Duplicate registration, or re-registration after a server restart | `REGISTER-DENIED Name_Already_Exists`, unless the client sends `Replace` to move its own name to a new IP (see [REGISTER and Replace](#register-and-replace)); the server keeps users across a restart, so a restarted client resumes from its saved profile instead of registering again (see [Recovering after a restart](#recovering-after-a-restart)) | `SEND` line | `test_registration`, `test_persistence`, `test_recovery` |
 | 12 | Server gives a publisher endpoint but the TCP connection fails | subscriber retries the connection, up to 3 attempts 0.5 s apart, then gives up. If the publisher has de-registered, the server answers `ATTACH_DENIED Publisher_Unavailable` instead of an endpoint | subscriber: `Attachment download from ... attempt n/3 failed` error | `test_download` (`test_connection_refused_retries`), `test_attachments` (`test_unavailable_publisher_rejected`) |
 | 13 | Malformed or incomplete message | bad JSON, bad UTF-8 or a missing `type`/`rq`/`data`: no reply (there is no RQ# to answer), datagram dropped; a missing or wrong field: that request's denial with `Malformed_Request` | `Error: ...` warning | `test_robustness`, each handler's tests, `test_tcp`, `test_peer_file_server` (wrong message type, path traversal) |
 
@@ -569,7 +640,7 @@ Run the tests **before every push / pull request**.
 | `tests/helpers.py` | shared setup: start/stop server, fake clients, `register`, `subscribe`, `unsubscribe`, `saved_state` |
 | `tests/test_tcp.py` | TCP framing (`shared/tcp.py`) and the server's threaded TCP loop |
 | `tests/test_gui.py` | `client.listeners`, and the desktop app reacting to server messages (newest alert first, duplicates skipped, publish/close replies, denials). The app tests are skipped if Tkinter or a display is not available |
-| `tests/test_registration.py` | REGISTER and DE-REGISTER, including denial reasons |
+| `tests/test_registration.py` | REGISTER and DE-REGISTER, including denial reasons; a client registering through the server's LAN IP (`--host 0.0.0.0`); the server's startup hint and its message when a port is in use |
 | `tests/test_subscriptions.py` | SUBSCRIBE, UNSUBSCRIBE, and wildcard matching |
 | `tests/test_persistence.py` | recovery after a crash: users, incidents, status reports, alert recipients, delivery status, and concurrent clients |
 | `tests/test_recovery.py` | server restart (P3-06): attachment metadata still answers ATTACH_REQ, subscriptions and status reports survive, a client catches up with GET_ACTIVE_ALERTS, PENDING becomes UNCONFIRMED |

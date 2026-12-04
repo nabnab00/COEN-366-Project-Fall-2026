@@ -103,5 +103,14 @@ class ServerTestCase(unittest.TestCase):
 
     # Used by new tests: return the entire saved file.
     def saved_full_state(self):
-        with open(os.path.join(self.folder, STATE_FILE)) as f:
-            return json.load(f)
+        # Windows can deny the read while the server is replacing the file; retry briefly.
+        path = os.path.join(self.folder, STATE_FILE)
+        deadline = time.time() + 2
+        while True:
+            try:
+                with open(path) as f:
+                    return json.load(f)
+            except (PermissionError, OSError, json.JSONDecodeError):
+                if time.time() >= deadline:
+                    raise
+                time.sleep(0.05)

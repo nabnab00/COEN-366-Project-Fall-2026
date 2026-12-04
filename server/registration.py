@@ -87,11 +87,26 @@ def handle_register(state, msg, addr, send_response, persist=None):
         )
         return
 
+    # Replace=True: same name may refresh its IP/ports (DHCP / hotspot lease change) and keep subscriptions.
+    replace = data.get("Replace") is True
+    updated_endpoint = False
+
     # Protect shared state from concurrent access
     with state.lock:
         if name in state.users:
-            error = "Name_Already_Exists"
+            if not replace:
+                error = "Name_Already_Exists"
+            elif state.users[name]["role"] != role:
+                error = "Invalid_Role"
+            else:
+                user = state.users[name]
+                user["ip"] = ip
+                user["udp_port"] = udp_port
+                user["tcp_port"] = tcp_port
+                error = None
+                updated_endpoint = True
         else:
+            # Replace with an unknown name is just a normal first registration.
             state.users[name] = {
                 "role": role,
                 "ip": ip,
@@ -99,8 +114,6 @@ def handle_register(state, msg, addr, send_response, persist=None):
                 "tcp_port": tcp_port,
                 "subscriptions": set()
             }
-
-
             error = None
 
     if error is not None:
@@ -113,7 +126,10 @@ def handle_register(state, msg, addr, send_response, persist=None):
     if persist is not None:
         persist()
 
-    log.info(f"STATE  [REGISTER] Registered {name} ({role})")
+    if updated_endpoint:
+        log.info(f"STATE  [REGISTER] Updated endpoint for {name} ({role}) -> {ip}:{udp_port}")
+    else:
+        log.info(f"STATE  [REGISTER] Registered {name} ({role})")
 
     send_response(
         addr, "REGISTERED", rq_num,

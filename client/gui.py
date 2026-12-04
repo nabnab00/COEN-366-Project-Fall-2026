@@ -21,7 +21,7 @@ from pathlib import Path
 from tkinter import filedialog, ttk
 from tkinter import font as tkfont
 
-from client.client_app import CENRSClient, PROFILE_DIR, load_profile
+from client.client_app import CENRSClient, PROFILE_DIR, load_profile, refresh_failed_message, wait_until_registered
 from shared.constants import Category, Location, Severity, Status
 from shared.tcp import MAX_FILE_SIZE
 
@@ -1619,14 +1619,20 @@ def main():
     client = CENRSClient(server_host=args.server_host, server_port=args.server_port, local_port=local_port,
                          profile_path=profile_path, server_tcp_port=args.server_tcp_port,
                          file_error=args.simulate_file_error)
+    need_refresh = False
     if profile is not None:
-        restore_profile(client, profile)
+        need_refresh = client.restore_from_profile(profile)
+
+    client.start()
+    if need_refresh:
+        client.refresh_registration(profile)
+        if not wait_until_registered(client):
+            print(refresh_failed_message(profile["name"]))
 
     root = tk.Tk()
     server_tcp = args.server_tcp_port or args.server_port
     label = f"{args.server_host}:{args.server_port}" + (f" (TCP {server_tcp})" if server_tcp != args.server_port else "")
     CENRSApp(root, client, label)
-    client.start()
     root.mainloop()
 
 
