@@ -138,6 +138,8 @@ Covers: *ALERT_ACK with the same RQ#*, *timeout + retransmission (max. 3)*, *UNC
    # Windows
    py -m client.client_app 6001 --server-host $SERVER --server-port 5050
    ```
+6. **Bonus, delivery statistics:** **T2** (Dipi, P1), option `12`, Incident ID `INC002`
+   (or the GUI's **Delivery** page, or an incident's **Delivery** button).
 
 We point out:
 - Step 1: C1 and C2 ACK with the **same RQ#** as the ALERT. T1 (Jacques): `[ALERT_ACK] INC002 v1 received and confirmed by Alice` and `... by Bob`.
@@ -146,6 +148,8 @@ We point out:
 - Step 5: `Restored Alice on UDP port 6001`, and option `10` returns over **TCP** `ACTIVE_ALERTS` with one record: INC002 at
   **Version 2** with Incident_ID, Version, Category, Location, Severity, Status, Title, Description and Attachment.
   INC001 (at EV) isn't included: it doesn't match C1's subscriptions.
+- Step 6: `GET_DELIVERY_STATS` over **TCP** shows Bob **CONFIRMED** and Alice **UNCONFIRMED** for INC002, with Bob's reported `SAFE`.
+  Only the incident's publisher may ask: a SUBSCRIBER is denied with `Unauthorized_Role`.
 
 ## 4. Server restart, lost ACKs and duplicate detection
 

@@ -24,6 +24,7 @@ Campus Emergency Notification and Response System (CENRS)
   - [STATUS_REPORT](#status_report)
   - [ATTACH_REQ / ATTACH_INFO](#attach_req--attach_info)
   - [Peer attachment transfer](#peer-attachment-transfer)
+  - [GET_DELIVERY_STATS (bonus)](#get_delivery_stats-bonus)
   - [Error handling (§4)](#error-handling-4)
 - [Logging](#logging)
   - [Log line format](#log-line-format)
@@ -49,6 +50,7 @@ COEN-366-Project-Fall-2026/
 │   ├── status_reports.py     STATUS_REPORT
 │   ├── attachments.py        ATTACH_REQ → ATTACH_INFO / ATTACH_DENIED (over UDP)
 │   ├── active_alerts.py      GET_ACTIVE_ALERTS over TCP
+│   ├── delivery_stats.py     GET_DELIVERY_STATS over TCP (bonus: only for publishers)
 │   ├── acks.py               ALERT_ACK handling
 │   ├── retransmission.py     CRITICAL / ALL_CLEAR retransmission timers
 │   └── server_state.py       users, incidents, status reports, delivery status; saved to and loaded from a JSON file
@@ -56,7 +58,7 @@ COEN-366-Project-Fall-2026/
 │   ├── client_app.py         CENRSClient: sends requests, receives replies on a background thread, saves its profile
 │   ├── commands.py           the terminal menu
 │   ├── gui.py                the desktop app (Tkinter): same client, with windows instead of the menu
-│   └── peer_file_server.py   a publisher's TCP file server: shares attachments from shared_files/
+│   └── peer_file_server.py   a publisher's TCP file server for attachments
 ├── shared/                   code used by both server and client
 │   ├── protocol.py           message encoding and decoding
 │   ├── tcp.py                TCP framing: JSON header line + read/write exact byte counts
@@ -200,6 +202,7 @@ Otherwise the client restores a profile that the other server has never heard of
 | `9` | Status report | incident ID, status (`SAFE`/`NEED_HELP`/`LEFT_AREA`) |
 | `10` | Get active alerts | active incidents matching your subscriptions |
 | `11` | Download attachment | incident ID, file name (Role: SUBSCRIBER/BOTH) |
+| `12` | Delivery stats | Optional incident ID (blank = all of your incidents; Role: PUBLISHER/BOTH) |
 | `q` | Quit | — |
 
 Locations: `HALL`, `EV`, `JMSB`, `LOYOLA`, `SGW`, `ALL`
@@ -207,12 +210,13 @@ Categories: `FIRE`, `SECURITY`, `WEATHER`, `POWER`, `BUILDING`, `GENERAL`, `ALL`
 `ALL` is a wildcard: `ALL/FIRE` matches a fire alert at any location.
 
 ### Desktop app
-`client/gui.py` is a window-based version of the client. It runs the same `CENRSClient`, so every button sends the same UDP and TCP messages as the menu, and they appear in the logs as usual. It takes the same arguments as the text client (except `--simulate-file-error`) and restores the same saved profiles, so you can switch between the two.
+`client/gui.py` is a window-based version of the client. It runs the same `CENRSClient`, so every button sends the same UDP and TCP messages as the menu, and they appear in the logs as usual. It takes the same arguments as the text client and restores the same saved profiles, so you can switch between the two.
 
 ```bash
 py -m client.gui 6101                      # Windows
 python3 -m client.gui 6101                 # macOS / Linux
 python3 -m client.gui 6101 --server-port 5099 --server-tcp-port 5099
+python3 -m client.gui 6003 --simulate-file-error corrupt   # a publisher window that sends corrupted files
 ```
 
 | Page | What it does | Messages |
@@ -222,6 +226,7 @@ python3 -m client.gui 6101 --server-port 5099 --server-tcp-port 5099
 | Active incidents (SUBSCRIBER and BOTH only) | every active incident matching your subscriptions, with details and status buttons | `GET_ACTIVE_ALERTS` (TCP) |
 | Subscriptions (SUBSCRIBER and BOTH only) | add and remove location/category pairs, including `ALL` | `SUBSCRIBE`, `UNSUBSCRIBE` |
 | Publish (PUBLISHER and BOTH only) | publish with an optional attachment (copied into `shared_files/` for the file server), then update or close your incidents | `PUBLISH_ALERT`, `UPDATE_ALERT`, `CLOSE_ALERT` |
+| Delivery (PUBLISHER and BOTH only) | who confirmed, is still pending, or timed out as unconfirmed for your CRITICAL / ALL_CLEAR messages; optional filter from an incident's Delivery button | `GET_DELIVERY_STATS` (TCP) |
 | Activity (PUBLISHER and BOTH only) | the client's log, live: every message sent and received, TCP lines marked | — |
 | Deregister (top right) | removes the registration and the saved profile | `DE-REGISTER` |
 
@@ -355,7 +360,7 @@ UDP still sends one JSON object per datagram. TCP is a byte stream, so both ends
 2. **Optional raw bytes.** For attachment transfer, the header may include `File_Size`. The sender then writes exactly that many file bytes on the same connection (`send_bytes`). The receiver reads the header with `recv_message()`, then reads exactly `File_Size` bytes with `recv_exact(n)`.
 3. **Limits.** A header line longer than 64 KiB is refused. `recv_exact` rejects a negative size or a size above 16 MiB (`MAX_FILE_SIZE`).
 
-`GET_ACTIVE_ALERTS`, peer-to-peer `ATTACH_*`, and any later TCP message all use this framing.
+`GET_ACTIVE_ALERTS`, `GET_DELIVERY_STATS`, peer-to-peer `ATTACH_*`, and any later TCP message all use this framing.
 
 ### REGISTER and Replace
 Request payload: `Name`, `Role`, `IP`, `UDP_Port`, `TCP_Port`, and optionally `Replace` (our extension, not in the spec).
@@ -491,6 +496,28 @@ Direct publisher to subscriber TCP transfer (2.9B), after receiving `ATTACH_INFO
 | `ATTACH_ERROR {Incident_ID, File_Name, Reason}` | publisher or subscriber rejects the transfer |
 
 Common `ATTACH_ERROR` reasons: `File_Not_Found`, `Unknown_Incident_Or_File`, `File_Too_Large`, `Invalid_Request` (publisher); `Checksum_Mismatch`, `Incomplete_Transfer` (subscriber).
+
+### GET_DELIVERY_STATS (bonus)
+TCP query so a publisher can see CRITICAL / ALL_CLEAR delivery outcomes without reading `server_state.json`. Same framing as `GET_ACTIVE_ALERTS`.
+
+Request payload: `Name` (required), optional `Incident_ID` (omit to list every incident this publisher owns).
+
+1. Server replies `DELIVERY_STATS {Number_Incidents}`.
+2. Then one `DELIVERY_STAT` per incident: `Incident_ID`, `Version`, `Status`, `Category`, `Location`, `Severity`, `Title`, `Summary` (`CONFIRMED` / `PENDING` / `UNCONFIRMED` counts), and `Recipients` (each with `Name`, `Status`, `Version`, live `Attempts` when a retransmission is still tracked, and `User_Status` from the latest `STATUS_REPORT` if any).
+
+INFO / WARNING alerts never set delivery status, so their recipient list is empty. Only the incident's publisher may query it.
+
+| Reply | When |
+|-------|------|
+| `DELIVERY_STATS` + `DELIVERY_STAT` rows | publisher is registered and owns the incident(s) |
+| `DELIVERY_STATS_DENIED Malformed_Request` | `Name` missing/empty, or `Incident_ID` present but empty |
+| `DELIVERY_STATS_DENIED Not_Registered` | unknown name |
+| `DELIVERY_STATS_DENIED Endpoint_Mismatch` | IP does not match the registered user |
+| `DELIVERY_STATS_DENIED Unauthorized_Role` | registered as SUBSCRIBER |
+| `DELIVERY_STATS_DENIED Unknown_Incident` | `Incident_ID` not found |
+| `DELIVERY_STATS_DENIED Not_Incident_Publisher` | another publisher's incident |
+
+Menu option `12`, the GUI **Delivery** page, and `CENRSClient.get_delivery_stats()` all use this.
 
 ### Server errors
 If a handler crashes, the server logs the traceback and replies with that request's usual denial and the reason `Server_Error` (for example `STATUS_REJECTED Server_Error`), so the client is not left waiting. If the handler had already replied (for example `ALERT_ACCEPTED`, then a crash while distributing the alert), no second reply is sent: the client keeps the first one. ALERT_ACK never gets a reply, so a crash there is only logged.
@@ -631,6 +658,7 @@ Run the tests **before every push / pull request**.
 | `tests/test_peer_file_server.py` | Publisher peer file server on its own: ATTACH_DATA header and exact bytes, ATTACH_ERROR reasons (unknown incident or file, file not found, revoked attachment, path traversal, wrong message type), several subscribers at once |
 | `tests/test_demo_scenarios.py` | the demo scenarios from [DEMO.md](DEMO.md) with real clients (P1, C1 and C2 with both roles): only matching clients receive an alert, a SUBSCRIBER can't publish, a client that doesn't answer ends UNCONFIRMED, lost ACKs and duplicates, server restart then GET_ACTIVE_ALERTS, update / status / close, two downloads at once, corrupt and incomplete files, publisher offline or de-registered |
 | `tests/test_download.py` | Peer download: happy path to `downloads/`, ATTACH_DENIED cases, connection refused / checksum mismatch / incomplete transfer / file-not-found retries (up to 3) |
+| `tests/test_delivery_stats.py` | bonus `GET_DELIVERY_STATS`: publisher summaries and recipient rows, denials, live attempt counts, end-to-end TCP after CONFIRMED / UNCONFIRMED |
 
 
 ### Adding a test
