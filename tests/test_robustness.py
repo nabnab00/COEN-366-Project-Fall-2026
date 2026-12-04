@@ -32,7 +32,8 @@ class TestClientProfileReload(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             os.makedirs(os.path.join(folder, "profiles"))
             with open(os.path.join(folder, "profiles", "6123.json"), "w") as f:
-                json.dump({"name": "Alice", "role": "SUBSCRIBER", "udp_port": 6123, "subscriptions": []}, f)
+                # same IP as now (the server is local), so the client restores instead of re-registering
+                json.dump({"name": "Alice", "role": "SUBSCRIBER", "ip": "127.0.0.1", "udp_port": 6123, "subscriptions": []}, f)
 
             result = subprocess.run(
                 [sys.executable, "-m", "client.client_app", "6123", "--server-port", "5999"],
