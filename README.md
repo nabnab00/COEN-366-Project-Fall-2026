@@ -143,7 +143,7 @@ To accept clients on other laptops, start it with `--host 0.0.0.0` (see [Running
 It saves its state to `server_states/server_state.json`.
 On startup it restores the saved users, subscriptions, incidents, status reports, alert recipients and delivery status (see [Recovering after a restart](#recovering-after-a-restart)).
 
-Optional arguments (only needed for testing and the demo; [DEMO.md](DEMO.md) uses `--ack-timeout` and `--drop-rate`):
+Optional arguments (only needed for testing and the demo; [DEMO.md](DEMO.md) uses `--drop-rate`):
 
 | Argument | Default | Meaning |
 |----------|---------|---------|

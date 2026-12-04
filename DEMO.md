@@ -52,13 +52,13 @@ Set-Content shared_files/map.txt "Exit by the east stairs"
 
 ```bash
 # macOS
-python3 -m server.emergency_server 5050 --host 0.0.0.0 --ack-timeout 1
+python3 -m server.emergency_server 5050 --host 0.0.0.0
 # Windows
-py -m server.emergency_server 5050 --host 0.0.0.0 --ack-timeout 1
+py -m server.emergency_server 5050 --host 0.0.0.0
 ```
 
 T1 prints the IP for the clients: `Clients on other laptops connect with:  --server-host <IP> --server-port 5050`.
-With `--ack-timeout 1`, the server resends after 1 s, 2 s and 4 s, so a missing ACK becomes UNCONFIRMED after about 7 s.
+With the default 2 s ACK timeout, the server resends after 2 s, 4 s and 8 s, so a missing ACK becomes UNCONFIRMED after about 14 s.
 
 ### 4. Start the clients (Dipi T2, Resham T3, Nabil T4, Patricia T5)
 
@@ -131,7 +131,7 @@ Covers: *ALERT_ACK with the same RQ#*, *timeout + retransmission (max. 3)*, *UNC
 3. **T4** (Nabil, C2): option `9`, `INC002`, `SAFE`, but **don't press Enter after `SAFE` yet**.
 4. **T2** (Dipi, P1), option `7`: `INC002` / `CRITICAL` / `Fire spreading` / `Stay away from the Hall building` → `ALERT_UPDATED`, Version 2.
    While T1 is still resending to C1, we press Enter in **T4** (Nabil) → `STATUS_RECORDED`.
-5. After about 7 s, **T3** (Resham) starts C1 again, then option `10`:
+5. After about 14 s, **T3** (Resham) starts C1 again, then option `10`:
    ```bash
    # macOS
    python3 -m client.client_app 6001 --server-host $SERVER --server-port 5050
@@ -158,12 +158,12 @@ Covers: *server persistence*, *duplicate detection at the client*, *CRITICAL upd
 1. **T1** (Jacques): `Ctrl+C`, then restart the server ignoring every ALERT_ACK:
    ```bash
    # macOS
-   python3 -m server.emergency_server 5050 --host 0.0.0.0 --ack-timeout 1 --drop-rate 1
+   python3 -m server.emergency_server 5050 --host 0.0.0.0 --drop-rate 1
    # Windows
-   py -m server.emergency_server 5050 --host 0.0.0.0 --ack-timeout 1 --drop-rate 1
+   py -m server.emergency_server 5050 --host 0.0.0.0 --drop-rate 1
    ```
 2. **T2** (Dipi, P1), option `7`: `INC002` / `CRITICAL` / `Fire still spreading` / `Do not re-enter the Hall building`
-3. After the two `UNCONFIRMED` lines in T1 (about 7 s): `Ctrl+C`, and restart normally (the command from step 3 of the setup).
+3. After the two `UNCONFIRMED` lines in T1 (about 14 s): `Ctrl+C`, and restart normally (the command from step 3 of the setup).
 
 We point out:
 - Step 1: `STATE Restored users from server_states/server_state.json`, and nobody registers again.
