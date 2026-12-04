@@ -542,8 +542,21 @@ class CENRSClient:
         log_send(self.log, self.server_addr, msg_type, rq_num, payload)
         return rq_num
 
+    def local_ip(self):
+        """The IP this machine uses to reach the server: 127.0.0.1 when the server is local, the LAN IP otherwise.
+        The server checks REGISTER's IP against the packet's source address, and sends alerts to it."""
+        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            probe.connect(self.server_addr)  # UDP connect sends nothing: it only picks the route and source address
+            return probe.getsockname()[0]
+        except OSError as e:
+            self.log.warning(f"Could not find the local IP used to reach {self.server_addr[0]} ({e}); using 127.0.0.1")
+            return "127.0.0.1"
+        finally:
+            probe.close()
+
     def register(self, name: str, role: str, tcp_port: int = 0):
-        
+
         if self.name is not None:
             print("Already registered.")
             return
@@ -551,7 +564,7 @@ class CENRSClient:
         self.send_message("REGISTER", {
             "Name": name.strip(),
             "Role": role.strip().upper(),
-            "IP": "127.0.0.1",
+            "IP": self.local_ip(),
             "UDP_Port": self.local_udp_port,
             "TCP_Port": tcp_port
         })
