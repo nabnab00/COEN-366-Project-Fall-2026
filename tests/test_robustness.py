@@ -42,6 +42,24 @@ class TestClientProfileReload(unittest.TestCase):
             )
             self.assertIn("Restored Alice on UDP port 6123", result.stdout)
 
+    def test_moved_client_with_no_server_says_to_restart(self):
+        # the profile was saved at another IP, and no server answers the Replace REGISTER
+        with tempfile.TemporaryDirectory() as folder:
+            os.makedirs(os.path.join(folder, "profiles"))
+            with open(os.path.join(folder, "profiles", "6124.json"), "w") as f:
+                json.dump({"name": "Alice", "role": "SUBSCRIBER", "ip": "10.9.9.9", "udp_port": 6124, "subscriptions": []}, f)
+
+            result = subprocess.run(
+                [sys.executable, "-m", "client.client_app", "6124", "--server-port", "5999"],
+                cwd=folder, env={**os.environ, "PYTHONPATH": REPO},
+                input="q\n", capture_output=True, text=True, timeout=10,
+            )
+            self.assertIn("Could not update Alice's registration", result.stdout)
+            self.assertIn("restart this client", result.stdout)
+            # the saved profile is kept, so the restart can retry
+            with open(os.path.join(folder, "profiles", "6124.json")) as f:
+                self.assertEqual(json.load(f)["ip"], "10.9.9.9")
+
 
 class TestHandlerCrash(unittest.TestCase):
     """if a handler crashes before any reply, the client gets a Server_Error denial.

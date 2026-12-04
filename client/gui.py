@@ -21,7 +21,7 @@ from pathlib import Path
 from tkinter import filedialog, ttk
 from tkinter import font as tkfont
 
-from client.client_app import CENRSClient, PROFILE_DIR, load_profile, wait_until_registered
+from client.client_app import CENRSClient, PROFILE_DIR, load_profile, refresh_failed_message, wait_until_registered
 from shared.constants import Category, Location, Severity, Status
 from shared.tcp import MAX_FILE_SIZE
 
@@ -1384,7 +1384,8 @@ def main():
     client.start()
     if need_refresh:
         client.refresh_registration(profile)
-        wait_until_registered(client)
+        if not wait_until_registered(client):
+            print(refresh_failed_message(profile["name"]))
 
     root = tk.Tk()
     server_tcp = args.server_tcp_port or args.server_port

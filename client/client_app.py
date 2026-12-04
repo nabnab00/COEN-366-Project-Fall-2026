@@ -817,6 +817,16 @@ def load_profile(path):
         return json.load(f)
 
 
+def refresh_failed_message(name):
+    """Shown when the Replace REGISTER after an IP/port change gets no reply.
+    The saved profile is kept, so restarting the client retries; a plain REGISTER from the menu would be
+    refused with Name_Already_Exists, because the server still has this name at the old address."""
+    return (f"Could not update {name}'s registration: the server did not reply.\n"
+            f"Check that the server is running and that --server-host is right, then restart this client "
+            f"on the same UDP port: it will try again with its saved profile.\n"
+            f"Don't register again from the menu: the server still knows {name} and would refuse it (Name_Already_Exists).")
+
+
 def wait_until_registered(client, timeout=3.0):
     """Wait until a Replace/REGISTER reply sets client.name (used after profile refresh)."""
     deadline = time.time() + timeout
@@ -858,7 +868,7 @@ if __name__ == "__main__":
     if need_refresh:
         client.refresh_registration(profile)
         if not wait_until_registered(client):
-            print("Could not update registration with the server; register again from the menu.")
+            print(refresh_failed_message(profile["name"]))
     else:
         time.sleep(0.5)
 

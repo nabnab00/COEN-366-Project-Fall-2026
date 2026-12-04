@@ -16,6 +16,7 @@ Campus Emergency Notification and Response System (CENRS)
   - [Current limitations](#current-limitations)
 - [Protocol decisions](#protocol-decisions)
   - [TCP framing](#tcp-framing)
+  - [REGISTER and Replace](#register-and-replace)
   - [PUBLISH_ALERT](#publish_alert)
   - [ALERT](#alert)
   - [ALERT_ACK](#alert_ack)
@@ -322,6 +323,8 @@ Incident IDs continue from the highest saved one, so a restarted server never re
 
 **Client.** A client keeps its profile in `profiles/<udp_port>.json` (name, role, TCP port, subscriptions and, for publishers, which files it shares). To resume:
 1. Start the client again **on the same UDP port** (`python3 -m client.client_app 6001`). It prints `Restored <name> on UDP port 6001` and skips registration. The server already knows this name at this IP and port, so it accepts the client's requests straight away. Sending REGISTER again would be denied with `Name_Already_Exists`.
+   If the laptop's IP changed since the profile was saved, the client instead re-registers with `Replace` (see [REGISTER and Replace](#register-and-replace))
+   and prints `Updated registration for <name>`. If the server doesn't answer, it says so: restart the client once the server is reachable.
 2. A publisher's file server restarts on its TCP port and serves the same attachments as before.
 3. Choose menu option `10` (`GET_ACTIVE_ALERTS`) to catch up. Alerts sent while the client or the server was down are not resent over UDP, so this is how the client gets every incident that is still active and matches its subscriptions, at its latest version. Incidents fetched this way are remembered, so the same alert arriving later over UDP is not shown twice.
 
@@ -353,6 +356,22 @@ UDP still sends one JSON object per datagram. TCP is a byte stream, so both ends
 3. **Limits.** A header line longer than 64 KiB is refused. `recv_exact` rejects a negative size or a size above 16 MiB (`MAX_FILE_SIZE`).
 
 `GET_ACTIVE_ALERTS`, peer-to-peer `ATTACH_*`, and any later TCP message all use this framing.
+
+### REGISTER and Replace
+Request payload: `Name`, `Role`, `IP`, `UDP_Port`, `TCP_Port`, and optionally `Replace` (our extension, not in the spec).
+
+- **Endpoint check.** `IP` and `UDP_Port` must be the address the datagram actually came from, otherwise `REGISTER-DENIED Endpoint_Mismatch`.
+  The client sends the IP it uses to reach the server (`127.0.0.1` when the server is on the same machine), and the server sends its ALERTs there.
+- **Duplicate names** are denied with `Name_Already_Exists`, as the spec requires.
+- **`Replace: true`** lets a client that **already owns** a name move it to a new address, for example when a laptop gets a new IP
+  from the hotspot. The server overwrites that user's `IP`, `UDP_Port` and `TCP_Port` and keeps its subscriptions; the role must not
+  change (`Invalid_Role` otherwise). A `Replace` for an unknown name is an ordinary first registration.
+- **When the client sends it.** The profile saves the client's IP. On restart, if the IP or UDP port differs from the saved one,
+  the client sends REGISTER with `Replace` instead of restoring silently, and prints `Network endpoint changed ...`.
+  The menu's option `1` never sends `Replace`, so the demo's duplicate-name check is unaffected.
+- **Trade-off.** The server has no authentication, so it can't tell the real owner from another client using the same name and role:
+  `Replace` lets that client take the name over. We accept this to recover from IP changes without resetting the server;
+  authenticating users (a bonus item) would close the gap.
 
 ### PUBLISH_ALERT
 Request payload: `Category`, `Location`, `Severity`, `Title`, `Description`, and optionally `Attachment` (missing means `NONE`) and `Name`.
@@ -491,7 +510,7 @@ The spec's 13 abnormal cases (§4, "Assumptions/Error/Exception Handling"). Ever
 | 8 | Received file has the wrong checksum | subscriber sends `ATTACH_ERROR Checksum_Mismatch`, saves nothing and retries, up to 3 attempts | subscriber: `SEND ... ATTACH_ERROR`; publisher: `Subscriber reported error: Checksum_Mismatch` warning | `test_download` (`test_checksum_mismatch_retries`) |
 | 9 | Attachment does not exist, is not for that incident, or is no longer available | server: `ATTACH_DENIED Unknown_Incident` / `File_Mismatch` / `Incident_Closed`; publisher: `ATTACH_ERROR File_Not_Found` / `Unknown_Incident_Or_File` (also after the incident closes), and the subscriber retries up to 3 attempts | server: `ATTACH_REQ rejected` warning; publisher: `SEND ... ATTACH_ERROR`; subscriber: `RECV ... ATTACH_ERROR` | `test_attachments`, `test_peer_file_server`, `test_download` |
 | 10 | Status report for a nonexistent or closed incident | `STATUS_REJECTED Unknown_Incident` / `Incident_Closed` | `STATUS_REPORT rejected` warning | `test_status_reports` |
-| 11 | Duplicate registration, or re-registration after a server restart | `REGISTER-DENIED Name_Already_Exists`; the server keeps users across a restart, so a restarted client resumes from its saved profile instead of registering again (see [Recovering after a restart](#recovering-after-a-restart)) | `SEND` line | `test_registration`, `test_persistence`, `test_recovery` |
+| 11 | Duplicate registration, or re-registration after a server restart | `REGISTER-DENIED Name_Already_Exists`, unless the client sends `Replace` to move its own name to a new IP (see [REGISTER and Replace](#register-and-replace)); the server keeps users across a restart, so a restarted client resumes from its saved profile instead of registering again (see [Recovering after a restart](#recovering-after-a-restart)) | `SEND` line | `test_registration`, `test_persistence`, `test_recovery` |
 | 12 | Server gives a publisher endpoint but the TCP connection fails | subscriber retries the connection, up to 3 attempts 0.5 s apart, then gives up. If the publisher has de-registered, the server answers `ATTACH_DENIED Publisher_Unavailable` instead of an endpoint | subscriber: `Attachment download from ... attempt n/3 failed` error | `test_download` (`test_connection_refused_retries`), `test_attachments` (`test_unavailable_publisher_rejected`) |
 | 13 | Malformed or incomplete message | bad JSON, bad UTF-8 or a missing `type`/`rq`/`data`: no reply (there is no RQ# to answer), datagram dropped; a missing or wrong field: that request's denial with `Malformed_Request` | `Error: ...` warning | `test_robustness`, each handler's tests, `test_tcp`, `test_peer_file_server` (wrong message type, path traversal) |
 
