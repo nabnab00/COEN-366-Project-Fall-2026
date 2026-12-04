@@ -267,9 +267,12 @@ class EmergencyServer:
     def listen(self):
         """Main loop continuously listening for incoming UDP datagrams."""
         threading.Thread(target=self.listen_tcp, daemon=True).start()
+        self.sock.settimeout(1)
         while True:
             try:
                 data, addr = self.sock.recvfrom(4096)
+            except socket.timeout:
+                continue
             except ConnectionResetError:
                 # On Windows, sending UDP to a client that has closed its socket can make
                 # the next recvfrom() raise this error. Ignore the error so the server keeps running.
