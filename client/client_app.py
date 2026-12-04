@@ -604,10 +604,7 @@ class CENRSClient:
             print("You must register first.")
             return
 
-        if self.role not in ("PUBLISHER", "BOTH"):
-            print("You must be a publisher to update alerts.")
-            return
-
+        # the role is checked by the server (ALERT_DENIED Unauthorized_Role), so the denial is visible in the logs
         self.send_message("UPDATE_ALERT", {
             "Incident_ID":incident_id.strip().upper() ,
             "Severity": severity.strip().upper(),
@@ -620,10 +617,7 @@ class CENRSClient:
             print('You must register first')
             return
 
-        if self.role not in ("PUBLISHER", "BOTH"):
-            print("You must be a publisher to close alerts.")
-            return
-
+        # the role is checked by the server (ALERT_DENIED Unauthorized_Role), so the denial is visible in the logs
         self.send_message("CLOSE_ALERT", {
             "Incident_ID":incident_id.strip().upper(),
             "Reason": reason.strip()
