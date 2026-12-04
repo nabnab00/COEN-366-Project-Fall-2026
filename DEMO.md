@@ -22,7 +22,8 @@ We arrive 10 minutes early and have all nodes started, registered and subscribed
 ### 1. Network
 
 - All five laptops join the **same phone hotspot** (campus Wi-Fi blocks traffic between devices), with VPNs off.
-  We connect **before** registering anyone: if a laptop's IP changes later, we start over from step 2.
+  Connect **before** registering anyone. If a laptop's IP changes later, restart that client: it re-REGISTERs with
+  `Replace=True` and keeps subscriptions.
 - On each **Windows** laptop: Settings → Network & Internet → Wi-Fi → the hotspot → **Network profile type: Private**,
   and we allow Python on **private networks** when the firewall asks. Otherwise clients miss ALERTs and P1 / C2 can't serve files.
 - The server uses port **5050**: on macOS, AirPlay Receiver holds port 5000.

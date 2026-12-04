@@ -305,8 +305,9 @@ Notes:
 - When it registers, a client sends the IP it uses to reach the server (`127.0.0.1` when the server is on the same laptop,
   its Wi-Fi IP otherwise). The server sends ALERTs to that IP, and gives it to subscribers that download the client's attachments.
 - Clients on different laptops can use the same UDP port, because the server tells clients apart by IP and port.
-- Register only after the laptops are on the network you'll use. If a laptop's IP changes later, the server still has the
-  old one, and refuses DE-REGISTER from the new one: reset `server_states/` and `profiles/` and register again.
+- Register only after the laptops are on the network you'll use. If a laptop's IP changes later (hotspot reconnect),
+  restart that client: it detects the new IP in its profile and re-REGISTERs with `Replace=True` so the server updates
+  the endpoint and keeps subscriptions.
 - If a client gets no reply, check that the server was started with `--host 0.0.0.0`, that `--server-host` is right,
   and the firewall. `ping <server IP>` from the client laptop shows whether the laptops can reach each other at all.
 

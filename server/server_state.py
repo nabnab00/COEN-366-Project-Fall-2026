@@ -59,6 +59,19 @@ class ServerState:
         self.delivery_status.setdefault(incident_id, {})[name] = {"version": version, "status": status}
 
     def save_to_file(self):
+        # Windows can deny os.replace while another process is reading the file.
+        # Retry outside any sleep-under-lock so handlers are not stalled for the whole window.
+        deadline = time.time() + 2
+        while True:
+            try:
+                self._write_state_file()
+                return
+            except PermissionError:
+                if time.time() >= deadline:
+                    raise
+                time.sleep(0.05)
+
+    def _write_state_file(self):
         with self.lock:
             users_to_save = {}
 
@@ -100,17 +113,7 @@ class ServerState:
                 f.flush()
                 os.fsync(f.fileno())
 
-            # Windows denies replace while another process has the destination open
-            # (e.g. a test polling state.json). Retry briefly instead of crashing the handler.
-            deadline = time.time() + 2
-            while True:
-                try:
-                    os.replace(temp_filename, self.filename)
-                    break
-                except PermissionError:
-                    if time.time() >= deadline:
-                        raise
-                    time.sleep(0.05)
+            os.replace(temp_filename, self.filename)
 
     def load_from_file(self):
         if not os.path.exists(self.filename):

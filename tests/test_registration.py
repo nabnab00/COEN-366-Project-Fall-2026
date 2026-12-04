@@ -1,18 +1,6 @@
 import contextlib, io, os, socket, subprocess, sys, time
+from server.emergency_server import lan_ip
 from tests.helpers import REPO, SERVER, ServerTestCase
-
-
-def lan_ip():
-    """This machine's non-loopback IPv4 address, or None (no network). UDP connect sends nothing."""
-    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        probe.connect(("8.8.8.8", 53))
-        ip = probe.getsockname()[0]
-        return None if ip.startswith("127.") else ip
-    except OSError:
-        return None
-    finally:
-        probe.close()
 
 
 # =============================== TEST REGISTRATION ===============================
@@ -31,6 +19,34 @@ class TestRegister(ServerTestCase):
         reply = self.register(self.new_client(), "Alice")
         self.assertEqual(reply["type"], "REGISTER-DENIED")
         self.assertEqual(reply["data"]["Reason"], "Name_Already_Exists")
+
+    # Replace=True updates the endpoint after an IP/port change and keeps subscriptions
+    def test_replace_updates_endpoint_and_keeps_subscriptions(self):
+        first = self.new_client()
+        self.register(first, "Alice")
+        self.subscribe(first, "Alice", "HALL", "FIRE")
+
+        second = self.new_client()
+        data = self.register_data(second, "Alice")
+        data["Replace"] = True
+        reply = self.request(second, "REGISTER", 1, data)
+        self.assertEqual(reply["type"], "REGISTERED")
+
+        saved = self.saved_state()["Alice"]
+        ip, port = second.getsockname()
+        self.assertEqual(saved["ip"], ip)
+        self.assertEqual(saved["udp_port"], port)
+        self.assertIn(["HALL", "FIRE"], saved["subscriptions"])
+
+    # Replace still refuses a role change for an existing name
+    def test_replace_rejects_role_change(self):
+        self.register(self.new_client(), "Alice")
+        other = self.new_client()
+        data = self.register_data(other, "Alice", role="PUBLISHER", tcp_port=7001)
+        data["Replace"] = True
+        reply = self.request(other, "REGISTER", 1, data)
+        self.assertEqual(reply["type"], "REGISTER-DENIED")
+        self.assertEqual(reply["data"]["Reason"], "Invalid_Role")
 
     # test that a client with an invalid role is denied
     def test_invalid_role_denied(self):

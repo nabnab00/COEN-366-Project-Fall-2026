@@ -452,11 +452,16 @@ class CENRSClient:
                 self.name = payload["Name"]
                 self.role = payload["Role"]
                 self.tcp_port = payload.get("TCP_Port", 0) or 0
-                self.subscriptions.clear()
-                self.authorized_attachments.clear()
+                # Replace refreshes IP/ports after a DHCP change; keep local subscriptions and attachments.
+                if not payload.get("Replace"):
+                    self.subscriptions.clear()
+                    self.authorized_attachments.clear()
                 self._start_peer_file_server()
                 self.save_profile()
-                print(f"Registered successfully as {self.name} ({self.role})")
+                if payload.get("Replace"):
+                    print(f"Updated registration for {self.name} ({self.role}) at {self.local_ip()}:{self.local_udp_port}")
+                else:
+                    print(f"Registered successfully as {self.name} ({self.role})")
                 print("Locations:", msg["data"].get("Location_List", []))
                 print("Categories:", msg["data"].get("Category_List", []))
 
@@ -555,19 +560,22 @@ class CENRSClient:
         finally:
             probe.close()
 
-    def register(self, name: str, role: str, tcp_port: int = 0):
+    def register(self, name: str, role: str, tcp_port: int = 0, replace: bool = False):
 
-        if self.name is not None:
+        if self.name is not None and not replace:
             print("Already registered.")
             return
 
-        self.send_message("REGISTER", {
+        payload = {
             "Name": name.strip(),
             "Role": role.strip().upper(),
             "IP": self.local_ip(),
             "UDP_Port": self.local_udp_port,
             "TCP_Port": tcp_port
-        })
+        }
+        if replace:
+            payload["Replace"] = True
+        self.send_message("REGISTER", payload)
 
     def deregister(self):
         if self.name is None:
@@ -742,6 +750,7 @@ class CENRSClient:
             json.dump({
                 "name": self.name,
                 "role": self.role,
+                "ip": self.local_ip(),
                 "udp_port": self.local_udp_port,
                 "tcp_port": self.tcp_port,
                 "subscriptions": list(self.subscriptions),
@@ -752,6 +761,48 @@ class CENRSClient:
     def delete_profile(self):
         if os.path.exists(self.profile_path):
             os.remove(self.profile_path)
+
+    def restore_from_profile(self, profile):
+        """Load a saved profile. Returns True if REGISTER with Replace is needed (IP/port changed)."""
+        self.role = profile["role"]
+        self.tcp_port = profile.get("tcp_port", 0) or 0
+        self.subscriptions = {
+            tuple(pair) for pair in profile.get("subscriptions", [])
+        }
+        raw_attachments = profile.get("attachments", {})
+        if isinstance(raw_attachments, dict):
+            self.authorized_attachments = {
+                str(incident_id): str(filename)
+                for incident_id, filename in raw_attachments.items()
+                if incident_id and filename and filename != "NONE"
+            }
+        else:
+            self.authorized_attachments = {}
+
+        stale = (
+            profile.get("ip") != self.local_ip()
+            or profile.get("udp_port") != self.local_udp_port
+        )
+        if stale:
+            return True
+
+        self.name = profile["name"]
+        self._start_peer_file_server()
+        return False
+
+    def refresh_registration(self, profile):
+        """Re-REGISTER with Replace=True so the server learns this laptop's new IP/port."""
+        print(
+            f"Network endpoint changed "
+            f"(was {profile.get('ip', '?')}:{profile.get('udp_port', '?')}, "
+            f"now {self.local_ip()}:{self.local_udp_port}); updating server registration..."
+        )
+        self.register(
+            profile["name"],
+            profile["role"],
+            profile.get("tcp_port", 0) or 0,
+            replace=True,
+        )
 
     def start(self):
         # Start the background listening thread
@@ -764,6 +815,14 @@ def load_profile(path):
         return None
     with open(path) as f:
         return json.load(f)
+
+
+def wait_until_registered(client, timeout=3.0):
+    """Wait until a Replace/REGISTER reply sets client.name (used after profile refresh)."""
+    deadline = time.time() + timeout
+    while client.name is None and time.time() < deadline:
+        time.sleep(0.05)
+    return client.name is not None
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="CENRS Client")
@@ -788,26 +847,19 @@ if __name__ == "__main__":
 
     client = CENRSClient(server_host=args.server_host, server_port=args.server_port, local_port=local_port, profile_path=profile_path,
                          server_tcp_port=args.server_tcp_port, file_error=args.simulate_file_error)
+    need_refresh = False
     if profile is not None:
-        client.name = profile["name"]
-        client.role = profile["role"]
-        client.tcp_port = profile.get("tcp_port", 0) or 0
-        client.subscriptions = {
-            tuple(pair) for pair in profile.get("subscriptions", [])
-        }
-        # Incident_ID -> File_Name so PeerFileServer can serve files again after restart
-        raw_attachments = profile.get("attachments", {})
-        if isinstance(raw_attachments, dict):
-            client.authorized_attachments = {
-                str(incident_id): str(filename)
-                for incident_id, filename in raw_attachments.items()
-                if incident_id and filename and filename != "NONE"
-            }
-        client._start_peer_file_server()
-        print(f"Restored {client.name} on UDP port {client.local_udp_port}")
+        need_refresh = client.restore_from_profile(profile)
+        if not need_refresh:
+            print(f"Restored {client.name} on UDP port {client.local_udp_port}")
 
     client.start()
-    
-    time.sleep(0.5)
+
+    if need_refresh:
+        client.refresh_registration(profile)
+        if not wait_until_registered(client):
+            print("Could not update registration with the server; register again from the menu.")
+    else:
+        time.sleep(0.5)
 
     run_menu_commands(client)
