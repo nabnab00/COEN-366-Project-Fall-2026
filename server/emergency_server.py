@@ -4,6 +4,8 @@ import json
 import argparse
 import random
 import os
+import sys
+import errno
 from shared.protocol import ProtocolMessage, MalformedMessageError
 from shared.constants import RQGenerator, DeliveryStatus
 from shared.logger import get_logger, log_recv, log_send
@@ -27,18 +29,60 @@ DENIAL_TYPES = {
     "ATTACH_REQ": "ATTACH_DENIED",
 }
 
+def lan_ip():
+    """This laptop's IP on the local network (Wi-Fi or Ethernet), or None if it has none besides 127.0.0.1."""
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        # UDP connect sends nothing: the OS only picks the interface it would use to reach the internet
+        probe.connect(("8.8.8.8", 53))
+        ip = probe.getsockname()[0]
+        if not ip.startswith("127."):
+            return ip
+    except OSError:
+        pass  # no default route, e.g. a network with no internet access
+    finally:
+        probe.close()
+    try:
+        for ip in socket.gethostbyname_ex(socket.gethostname())[2]:
+            if not ip.startswith("127."):
+                return ip
+    except OSError:
+        pass
+    return None
+
+
+def bind_error_message(protocol, host, port, error):
+    """What to tell the user when the server can't open one of its ports."""
+    message = f"Could not start the server: {protocol} port {port} on {host} is not available ({error.strerror or error})."
+    if error.errno == errno.EADDRINUSE or getattr(error, "winerror", None) == 10048:
+        message += "\nAnother program, or another copy of the server, is already using it."
+        if sys.platform == "darwin" and port == 5000:
+            message += ("\nOn macOS, AirPlay Receiver uses port 5000: turn it off in"
+                        " System Settings > General > AirDrop & Handoff > AirPlay Receiver.")
+    other = 5050 if port != 5050 else 5051
+    message += ("\nOr start the server on another port, for example:"
+                f"  python3 -m server.emergency_server {other} --host {host}"
+                f"\n(clients then add --server-port {other})")
+    return message
+
+
 class EmergencyServer:
-    
+
     def __init__(self, host='127.0.0.1', port=5000, state_file="server_state.json", ack_timeout=2.0, drop_rate=0.0, tcp_port=None):
         self.host = host
         self.port = port
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.sock.bind((self.host, self.port))
         self.tcp_port = port if tcp_port is None else tcp_port
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.tcp_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         if os.name != "nt":
             self.tcp_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.tcp_sock.bind((self.host, self.tcp_port))
+        for sock, protocol, sock_port in ((self.sock, "UDP", self.port), (self.tcp_sock, "TCP", self.tcp_port)):
+            try:
+                sock.bind((self.host, sock_port))
+            except OSError as e:
+                self.sock.close()
+                self.tcp_sock.close()
+                raise SystemExit(bind_error_message(protocol, self.host, sock_port, e))
         self.tcp_sock.listen()
         self.rq_gen = RQGenerator()
         self.state = ServerState(state_file)
@@ -46,6 +90,7 @@ class EmergencyServer:
         self.log.info(f"STATE Restored users from {self.state.filename}:\n{json.dumps(self.state.users, indent=2, default=list)}")
         self.log.info(f"Emergency Server started on {self.host}:{self.port}")
         self.log.info(f"TCP listening on {self.host}:{self.tcp_port}")
+        self.log_connect_hint()
         self.retransmitter = RetransmissionManager(
             resend=self.send_response,
             base_timeout=ack_timeout,
@@ -54,6 +99,23 @@ class EmergencyServer:
         self.drop_rate = drop_rate # set drop rate for simulated packet loss
         # per-thread context data to track whether handle_client already answered this request (addr, rq)
         self._handle_context = threading.local()
+
+    def log_connect_hint(self):
+        """Log the client options that reach this server, so the server IP doesn't have to be looked up."""
+        ports = ""
+        if self.port != 5000:
+            ports += f" --server-port {self.port}"
+        if self.tcp_port != self.port:
+            ports += f" --server-tcp-port {self.tcp_port}"
+
+        if self.host.startswith("127.") or self.host == "localhost":
+            self.log.info("Only clients on this laptop can connect. To accept other laptops, restart with --host 0.0.0.0")
+            return
+        ip = lan_ip() if self.host == "0.0.0.0" else self.host
+        if ip is None:
+            self.log.warning("No network connection found: only clients on this laptop can connect. Connect to Wi-Fi and restart.")
+            return
+        self.log.info(f"Clients on other laptops connect with:  --server-host {ip}{ports}")
 
     def handle_client(self, data: bytes, addr):
         """Worker thread logic for processing incoming messages."""

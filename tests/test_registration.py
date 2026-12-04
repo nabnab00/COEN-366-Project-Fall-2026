@@ -1,5 +1,5 @@
-import contextlib, io, os, socket, time
-from tests.helpers import SERVER, ServerTestCase
+import contextlib, io, os, socket, subprocess, sys, time
+from tests.helpers import REPO, SERVER, ServerTestCase
 
 
 def lan_ip():
@@ -92,6 +92,13 @@ class TestRegisterOverNetwork(ServerTestCase):
                 time.sleep(0.05)
         self.assertEqual(client.name, name, "the client was not registered")
 
+    # the server prints the options other laptops need, with its LAN IP
+    def test_server_prints_how_to_connect(self):
+        ip = lan_ip()
+        if ip is None:
+            self.skipTest("no network interface besides loopback")
+        self.assertIn(f"connect with:  --server-host {ip} --server-port {SERVER[1]}", self.server_log())
+
     # same laptop: the client still registers as 127.0.0.1
     def test_local_server_registers_loopback(self):
         client = self.new_cenrs_client("127.0.0.1")
@@ -108,3 +115,19 @@ class TestRegisterOverNetwork(ServerTestCase):
         self.assertEqual(client.local_ip(), ip)
         self.register_and_wait(client, "Bob")
         self.assertEqual(self.saved_state()["Bob"]["ip"], ip)
+
+
+# =============================== TEST SERVER STARTUP ===============================
+class TestServerStartup(ServerTestCase):
+
+    # a second server on a port already in use exits with a short explanation instead of a traceback
+    def test_port_in_use_gives_clear_message(self):
+        result = subprocess.run(
+            [sys.executable, "-m", "server.emergency_server", str(SERVER[1]), "second.json"],
+            cwd=self.folder, env={**os.environ, "PYTHONPATH": REPO},
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"UDP port {SERVER[1]} on 127.0.0.1 is not available", result.stderr)
+        self.assertIn("start the server on another port", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
