@@ -755,6 +755,7 @@ def load_profile(path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="CENRS Client")
     parser.add_argument("local_port", nargs="?", type=int, default=None, help="this client's UDP port (1024-65535, not 5000)")
+    parser.add_argument("--server-host", default="127.0.0.1", help="Emergency server IP (default: 127.0.0.1)")
     parser.add_argument("--server-port", type=int, default=5000, help="Emergency server UDP port (default: 5000)")
     parser.add_argument("--server-tcp-port", type=int, default=None, help="Emergency server TCP port (default: same as --server-port)")
     parser.add_argument("--simulate-file-error", choices=["corrupt", "incomplete"], default=None,
@@ -772,7 +773,7 @@ if __name__ == "__main__":
         profile_path = f"{local_port}.json"
         profile = load_profile(PROFILE_DIR + profile_path)
 
-    client = CENRSClient(server_port=args.server_port, local_port=local_port, profile_path=profile_path,
+    client = CENRSClient(server_host=args.server_host, server_port=args.server_port, local_port=local_port, profile_path=profile_path,
                          server_tcp_port=args.server_tcp_port, file_error=args.simulate_file_error)
     if profile is not None:
         client.name = profile["name"]
