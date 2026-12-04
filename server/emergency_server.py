@@ -285,6 +285,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="CENRS Emergency Server")
     parser.add_argument("port", nargs="?", type=int, default=5000, help="UDP port to listen on (default: 5000)")
     parser.add_argument("state_file", nargs="?", default="server_state.json", help="file used to save and restore server state")
+    parser.add_argument("--host", default="127.0.0.1", help="IP address to listen on; use 0.0.0.0 to accept clients on other machines (default: 127.0.0.1)")
     parser.add_argument("--tcp-port", type=int, default=None, help="TCP port for GET_ACTIVE_ALERTS (default: same number as the UDP port)")
     parser.add_argument("--ack-timeout", type=float, default=2.0, help="seconds to wait for the first ALERT_ACK; doubles on each retry (default: 2.0)")
     parser.add_argument("--drop-rate", type=float, default=0.0, help="chance (0 to 1) of ignoring a received ALERT_ACK, to simulate packet loss (default: 0.0)")
@@ -294,7 +295,7 @@ if __name__ == "__main__":
     if not 0 <= args.drop_rate <= 1:
         parser.error("drop-rate must be between 0 and 1")
 
-    server = EmergencyServer(port=args.port, state_file=args.state_file, ack_timeout=args.ack_timeout, drop_rate=args.drop_rate, tcp_port=args.tcp_port)
+    server = EmergencyServer(host=args.host, port=args.port, state_file=args.state_file, ack_timeout=args.ack_timeout, drop_rate=args.drop_rate, tcp_port=args.tcp_port)
     try:
         server.listen()
     except KeyboardInterrupt:
