@@ -55,9 +55,7 @@ COEN-366-Project-Fall-2026/
 │   ├── client_app.py         CENRSClient: sends requests, receives replies on a background thread, saves its profile
 │   ├── commands.py           the terminal menu
 │   ├── gui.py                the desktop app (Tkinter): same client, with windows instead of the menu
-│   └── peer_file_server.py   a publisher's TCP file server for attachments
-│   ├── peer_file_server.py   publisher TCP peer: shares attachments from shared_files/
-│   └── commands.py           the terminal menu
+│   └── peer_file_server.py   a publisher's TCP file server: shares attachments from shared_files/
 ├── shared/                   code used by both server and client
 │   ├── protocol.py           message encoding and decoding
 │   ├── tcp.py                TCP framing: JSON header line + read/write exact byte counts
@@ -87,12 +85,14 @@ A reply carries the same `rq` as the request it answers.
 ## Running the system
 
 Run every command from the repository root, one terminal per process.
-For the demo (four nodes, following the demo marking scheme), follow [DEMO.md](DEMO.md).
+For the demo (one laptop per node, following the demo marking scheme), follow [DEMO.md](DEMO.md).
 
 ### Requirements
 - Python 3.10 or later
 - No packages to install: the code only uses Python's standard library
-- The desktop app uses Tkinter, which comes with the python.org installers for Windows and macOS. On Linux, install it with `sudo apt install python3-tk` if `import tkinter` fails.
+- The desktop app uses Tkinter, which comes with the python.org installers for Windows and macOS. If `import tkinter` fails:
+  - macOS with Homebrew Python: `brew install python-tk@3.15` (use your Python's version, from `python3 --version`)
+  - Linux: `sudo apt install python3-tk`
 
 ### Commands for your operating system
 The rest of this README writes commands with `python3`, as on macOS and Linux.
@@ -206,7 +206,7 @@ Categories: `FIRE`, `SECURITY`, `WEATHER`, `POWER`, `BUILDING`, `GENERAL`, `ALL`
 `ALL` is a wildcard: `ALL/FIRE` matches a fire alert at any location.
 
 ### Desktop app
-`client/gui.py` is a window-based version of the client. It runs the same `CENRSClient`, so every button sends the same UDP and TCP messages as the menu, and they appear in the logs as usual. It takes the same arguments as the text client and restores the same saved profiles, so you can switch between the two.
+`client/gui.py` is a window-based version of the client. It runs the same `CENRSClient`, so every button sends the same UDP and TCP messages as the menu, and they appear in the logs as usual. It takes the same arguments as the text client (except `--simulate-file-error`) and restores the same saved profiles, so you can switch between the two.
 
 ```bash
 py -m client.gui 6101                      # Windows
@@ -228,7 +228,7 @@ A PUBLISHER account only sends alerts: the server refuses its subscriptions and 
 
 - **No reply:** if the server doesn't answer a request within 4 seconds, the app says so in the bar at the bottom.
 - **Your incidents** are remembered in `profiles/incidents_<udp_port>.json`, so they are still listed after a restart.
-- **Attachment downloads:** the Download button turns on by itself once `CENRSClient` has a `download_attachment(incident_id, file_name)` method (P3-05). Until then it shows "not available yet".
+- **Attachment downloads:** the Download button calls `CENRSClient.download_attachment`, the same as menu option `11`, and saves the file in `downloads/`.
 - **How it connects:** the app adds a listener to `client.listeners`. After the client handles each server message, it calls `listener(msg, request)`, where `request` is the `(msg_type, payload)` that message answers. Tkinter can only be updated from its own thread, so the listener puts each message on a queue that the window reads every 100 ms.
 
 ### Example session
@@ -296,8 +296,10 @@ The server and the clients can each run on a different laptop, for example one s
    python3 -m client.gui 6001 --server-host 192.168.1.20      # or the desktop app
    ```
 4. **Allow Python through the firewall** on **every** laptop: the server receives requests, subscribers receive ALERTs
-   over UDP, and publishers accept attachment downloads over TCP. On Windows, allow it on private networks when asked;
-   on macOS, click **Allow** when asked whether Python may accept incoming connections.
+   over UDP, and publishers accept attachment downloads over TCP. On Windows, allow it on private networks when asked,
+   and set the Wi-Fi network's **Network profile type** to **Private** (Settings → Network & Internet → Wi-Fi): on a Public
+   network, requests still get replies but ALERTs from the server never arrive. On macOS, click **Allow** when asked whether
+   Python may accept incoming connections.
 
 Notes:
 - When it registers, a client sends the IP it uses to reach the server (`127.0.0.1` when the server is on the same laptop,
@@ -460,7 +462,7 @@ Direct publisher to subscriber TCP transfer (2.9B), after receiving `ATTACH_INFO
 
 **Checksum.** We decided to use **SHA-256** (hex digest in `Checksum`). TCP already detects many bit errors; SHA-256 is the application-level end-to-end check required by the spec for a critical context. CRC32 / MD5 / SHA-1 were considered, but SHA-256 is stronger for checksum integrity.
 
-**Retries.** After a successful `ATTACH_INFO`, the subscriber retries the **peer** transfer up to **3** times (0.5 s between attempts) on connection refused, peer `ATTACH_ERROR`, `Checksum_Mismatch`, or `Incomplete_Transfer`. After 3 attempts, download retry is given up.
+**Retries.** After a successful `ATTACH_INFO`, the subscriber retries the **peer** transfer up to **3** times (0.5 s between attempts) on a refused or timed-out connection (10 s), peer `ATTACH_ERROR`, `Checksum_Mismatch`, or `Incomplete_Transfer`. After 3 attempts, download retry is given up.
 
 | Message | When |
 |---------|------|
@@ -591,7 +593,7 @@ Run the tests **before every push / pull request**.
 | `tests/helpers.py` | shared setup: start/stop server, fake clients, `register`, `subscribe`, `unsubscribe`, `saved_state` |
 | `tests/test_tcp.py` | TCP framing (`shared/tcp.py`) and the server's threaded TCP loop |
 | `tests/test_gui.py` | `client.listeners`, and the desktop app reacting to server messages (newest alert first, duplicates skipped, publish/close replies, denials). The app tests are skipped if Tkinter or a display is not available |
-| `tests/test_registration.py` | REGISTER and DE-REGISTER, including denial reasons |
+| `tests/test_registration.py` | REGISTER and DE-REGISTER, including denial reasons; a client registering through the server's LAN IP (`--host 0.0.0.0`); the server's startup hint and its message when a port is in use |
 | `tests/test_subscriptions.py` | SUBSCRIBE, UNSUBSCRIBE, and wildcard matching |
 | `tests/test_persistence.py` | recovery after a crash: users, incidents, status reports, alert recipients, delivery status, and concurrent clients |
 | `tests/test_recovery.py` | server restart (P3-06): attachment metadata still answers ATTACH_REQ, subscriptions and status reports survive, a client catches up with GET_ACTIVE_ALERTS, PENDING becomes UNCONFIRMED |
